@@ -1,0 +1,174 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { Loader2, Sparkles } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Field, FilterSelect } from "@/components/ui-kit";
+import { assessmentActions, useDb, type GenerationMode } from "@/lib/mock/store";
+import { allocate, codingSupported } from "@/lib/mock/question-bank";
+import { ASSESSMENT_PASS, ASSESSMENT_QUESTION_COUNT } from "@/lib/mock/logic";
+import type { Assessment, AssessmentCategory } from "@/lib/mock/types";
+import { cn } from "@/lib/utils";
+
+const ALL: AssessmentCategory[] = ["Aptitude", "Reasoning", "Technical", "Coding"];
+
+export function AssessmentFormDialog({
+  open,
+  onOpenChange,
+  assessment,
+  defaultJobId,
+  onSaved,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  assessment?: Assessment | null;
+  defaultJobId?: string;
+  onSaved?: (a: Assessment | null) => void;
+}) {
+  const db = useDb();
+  const jobs = db.jobs.filter((j) => j.status !== "Archived");
+  const [f, setF] = useState({ name: "", jobId: "", duration: "60", passScore: String(ASSESSMENT_PASS), questionCount: String(ASSESSMENT_QUESTION_COUNT) });
+  const [mode, setMode] = useState<GenerationMode>("ai");
+  const [cats, setCats] = useState<AssessmentCategory[]>([]);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const jobId = assessment?.jobId ?? defaultJobId ?? jobs[0]?.id ?? "";
+    const job = db.jobs.find((j) => j.id === jobId);
+    setF({
+      name: assessment?.name ?? (job ? `${job.title} Assessment` : ""),
+      jobId,
+      duration: String(assessment?.duration ?? 60),
+      passScore: String(assessment?.passScore ?? ASSESSMENT_PASS),
+      questionCount: String(assessment?.questionCount ?? ASSESSMENT_QUESTION_COUNT),
+    });
+    setMode(assessment && !assessment.generatedBy.startsWith("AI ·") ? "bank" : "ai");
+    setCats(assessment?.categories ?? job?.assessmentCategories ?? ["Aptitude", "Reasoning", "Technical"]);
+    setErrors({});
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const job = db.jobs.find((j) => j.id === f.jobId);
+  const coding = job ? codingSupported(job) : false;
+  const effective = cats.filter((c) => c !== "Coding" || coding);
+  const total = Number(f.questionCount) || 0;
+  const alloc = allocate(effective, total, effective.includes("Coding") ? 2 : 0);
+  const structural = assessment && (assessment.jobId !== f.jobId || assessment.categories.join() !== effective.join() || assessment.questionCount !== total);
+
+  const save = async () => {
+    const e: Record<string, string> = {};
+    if (f.name.trim().length < 3) e.name = "Name is required";
+    if (!job) e.jobId = "Select a job";
+    if (!effective.some((c) => c !== "Coding")) e.cats = "Select at least one objective category";
+    if ((!assessment || structural) && !(total >= 10 && total <= 60)) e.questionCount = "Between 10 and 60 questions";
+    if (!(Number(f.duration) >= 10 && Number(f.duration) <= 180)) e.duration = "10–180 minutes";
+    if (!(Number(f.passScore) >= 1 && Number(f.passScore) <= 100)) e.passScore = "1–100%";
+    setErrors(e);
+    if (Object.keys(e).length) return;
+    setBusy(true);
+    const input = { name: f.name.trim(), jobId: f.jobId, categories: effective, questionCount: total, duration: Number(f.duration), passScore: Number(f.passScore) };
+    const r = assessment ? await assessmentActions.update(assessment.id, input, { mode: structural ? mode : undefined }) : await assessmentActions.create({ ...input, mode });
+    setBusy(false);
+    if (!r.ok) {
+      toast.error(r.error);
+      return;
+    }
+    const { assessment: saved, notes, regenerated } = r.value;
+    if (assessment) toast.success(regenerated ? `Questions regenerated · ${saved.questionCount} items (${saved.generatedBy})` : "Assessment updated");
+    else toast.success(`Draft created · ${saved.questionCount} items (${saved.generatedBy}). Review the questions, then activate it.`);
+    notes.forEach((n) => toast.warning(n));
+    onSaved?.(saved);
+    onOpenChange(false);
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
+      <DialogContent className="sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            {assessment ? "Edit assessment" : "Create assessment"}
+          </DialogTitle>
+          <DialogDescription>Choose the job and categories. Questions are written by AI from the job description, or picked from your question bank. New assessments start as a Draft so you can review every question before activating.</DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-4">
+          <Field label="Assessment name *" error={errors.name}>
+            <Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+          </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Job *" error={errors.jobId}>
+              <FilterSelect
+                value={f.jobId}
+                onChange={(v) => {
+                  const j = db.jobs.find((x) => x.id === v);
+                  setF({ ...f, jobId: v, name: assessment ? f.name : j ? `${j.title} Assessment` : f.name });
+                  if (j && !assessment) setCats(j.assessmentCategories);
+                }}
+                options={jobs.map((j) => ({ value: j.id, label: `${j.title} (${j.status})` }))}
+              />
+            </Field>
+            <Field label="Questions from">
+              <FilterSelect
+                value={mode}
+                onChange={(v) => setMode(v as GenerationMode)}
+                options={[
+                  { value: "ai", label: "AI generation" },
+                  { value: "bank", label: "Question bank" },
+                ]}
+              />
+            </Field>
+          </div>
+          {job && (
+            <p className="rounded-lg bg-muted/50 p-2.5 text-xs text-muted-foreground">
+              Technical questions will target: <b className="text-foreground">{job.skills.join(", ")}</b>
+            </p>
+          )}
+          <div>
+            <p className="mb-1.5 text-sm font-medium">Categories *</p>
+            <div className="grid grid-cols-2 gap-2">
+              {ALL.map((c) => {
+                const disabled = c === "Coding" && !coding;
+                const checked = cats.includes(c) && !disabled;
+                return (
+                  <label key={c} className={cn("flex items-center gap-2 rounded-lg border p-2.5 text-sm", checked && "border-primary/40 bg-accent/40", disabled && "opacity-60")} title={disabled ? "Coding challenges are available for Engineering roles only" : undefined}>
+                    <Checkbox checked={checked} disabled={disabled} onCheckedChange={(v) => setCats(v ? [...cats, c] : cats.filter((x) => x !== c))} />
+                    {c}
+                    <span className="ml-auto font-mono text-xs text-muted-foreground">{checked ? (alloc[c] ?? 0) : disabled ? "n/a" : "—"}</span>
+                  </label>
+                );
+              })}
+            </div>
+            {errors.cats && <p className="mt-1 text-xs text-destructive">{errors.cats}</p>}
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <Field label="Questions" error={errors.questionCount}>
+              <Input type="number" value={f.questionCount} onChange={(e) => setF({ ...f, questionCount: e.target.value })} />
+            </Field>
+            <Field label="Duration (min)" error={errors.duration}>
+              <Input type="number" value={f.duration} onChange={(e) => setF({ ...f, duration: e.target.value })} />
+            </Field>
+            <Field label="Pass mark (%)" error={errors.passScore}>
+              <Input type="number" value={f.passScore} onChange={(e) => setF({ ...f, passScore: e.target.value })} />
+            </Field>
+          </div>
+          {Number(f.questionCount) !== ASSESSMENT_QUESTION_COUNT && <p className="text-xs text-warning-foreground">Note: the documented standard is {ASSESSMENT_QUESTION_COUNT} questions.</p>}
+          {Number(f.passScore) !== ASSESSMENT_PASS && <p className="text-xs text-warning-foreground">Note: the documented pass mark is {ASSESSMENT_PASS}%.</p>}
+          {structural && <p className="text-xs text-muted-foreground">Changing job, categories or question count regenerates the question set (Draft assessments only).</p>}
+          {mode === "ai" && (!assessment || structural) && <p className="text-xs text-muted-foreground">AI generation takes up to a minute. Every question is checked (four distinct options, one answer) before it is saved.</p>}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+            Cancel
+          </Button>
+          <Button onClick={save} disabled={busy}>
+            {busy ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />} {busy ? "Generating…" : assessment ? "Save" : "Generate assessment"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
