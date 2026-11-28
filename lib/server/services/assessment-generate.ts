@@ -1,0 +1,182 @@
+import "server-only";
+import { randomInt } from "node:crypto";
+import Anthropic from "@anthropic-ai/sdk";
+import { z } from "zod";
+import type { AssessmentCategory, Difficulty } from "@/lib/mock/types";
+import { skillMatchesStrict } from "@/lib/mock/logic";
+import { mcqSchema } from "@/lib/validation/assessment";
+import { CLAUDE_MODEL, aiConfigured as claudeConfigured, claude } from "../ai/claude";
+import { GeminiError, geminiConfigured, geminiJson } from "../ai/gemini";
+import { ApiError } from "../errors";
+import { log } from "../logger";
+import { aiProvider, type AiProvider } from "./resume-extract";
+
+export type JobBrief = { id: string; title: string; department: string; minExp: number; maxExp: number; summary: string; skills: string[]; optionalSkills: string[] };
+export type ObjectiveCategory = Exclude<AssessmentCategory, "Coding">;
+export type GeneratedQuestion = { category: ObjectiveCategory; text: string; options: string[]; answer: number; difficulty: Difficulty; skill?: string };
+
+const str = { type: "string" } as const;
+const obj = (properties: Record<string, unknown>) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
+
+// "explanation" comes before "answer" so the model works the answer out before committing to it.
+// The explanation is only used for that; it isn't stored.
+export const QUESTIONS_JSON_SCHEMA = obj({
+  questions: {
+    type: "array",
+    items: obj({
+      category: { type: "string", enum: ["Aptitude", "Reasoning", "Technical"] },
+      skill: str,
+      difficulty: { type: "string", enum: ["Easy", "Medium", "Hard"] },
+      text: str,
+      options: { type: "array", items: str },
+      explanation: str,
+      answer: { type: "integer" },
+    }),
+  },
+});
+
+const SYSTEM = `You write multiple-choice questions for a pre-interview assessment in a recruiting system.
+Every question must have exactly four options and exactly one correct option; "answer" is the 0-based index of the correct option.
+- Work out the correct answer in "explanation" before setting "answer", and make sure the option at that index really is correct and every other option is wrong.
+- Questions are self-contained: no images, tables, attachments or references to "the passage above". Include every number needed to solve them.
+- No "All of the above", "None of the above" or "Both A and B" options. No trick questions. Don't give away the answer in the question.
+- Options are short, plausible, distinct and of similar length.
+- Aptitude: quantitative problems (percentages, ratios, averages, time and work, speed and distance, profit and loss, probability) with one exact numeric answer. skill = "Quantitative Aptitude".
+- Reasoning: logical reasoning (number and letter series, syllogisms, coding-decoding, blood relations, direction sense, seating arrangements). skill = "Logical Reasoning".
+- Technical: practical knowledge a person in this role uses at work, spread across the listed required skills first, then the optional skills. skill = the exact skill name from the lists.
+- Difficulty mix per category: about 30% Easy, 50% Medium, 20% Hard, matched to the role's experience range.
+- Never repeat a question or ask the same thing twice in different words.
+- Never include personal data, real company secrets or offensive content.`;
+
+function promptFor(job: JobBrief, alloc: Partial<Record<ObjectiveCategory, number>>) {
+  const counts = (Object.entries(alloc) as [ObjectiveCategory, number][]).filter(([, n]) => n > 0).map(([c, n]) => `- ${c}: ${n}`).join("\n");
+  return `Write the questions for this job.
+
+<job>
+Title: ${job.title}
+Department: ${job.department}
+Experience: ${job.minExp}–${job.maxExp} years
+Required skills: ${job.skills.join(", ") || "(none listed)"}
+Optional skills: ${job.optionalSkills.join(", ") || "(none listed)"}
+Summary: ${job.summary.slice(0, 3000)}
+</job>
+
+Exactly this many questions per category:
+${counts}`;
+}
+
+const rawSchema = z.object({
+  questions: z.array(z.object({ category: z.string(), skill: z.string().optional(), difficulty: z.string(), text: z.string(), options: z.array(z.string()), answer: z.number() }).passthrough()),
+});
+
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const BANNED_OPTION = /^(all|none|both|neither)\b.*\b(above|of these|a and b)\b/i;
+
+/** Shuffle the options (models favour some answer positions) and move the answer index with them. */
+function shuffle(q: GeneratedQuestion): GeneratedQuestion {
+  const order = [0, 1, 2, 3];
+  for (let i = 3; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  return { ...q, options: order.map((i) => q.options[i]), answer: order.indexOf(q.answer) };
+}
+
+/**
+ * Validate the model's output strictly and keep exactly the requested number per category.
+ * Invalid questions are dropped; if a category ends up short, the whole generation fails
+ * (no padding with made-up or template questions).
+ */
+export function validateGenerated(raw: unknown, job: JobBrief, alloc: Partial<Record<ObjectiveCategory, number>>) {
+  const parsed = rawSchema.safeParse(raw);
+  if (!parsed.success) throw new ApiError(502, "The AI response didn't match the expected question format. Try again.");
+  const jobSkills = [...job.skills, ...job.optionalSkills];
+  const seen = new Set<string>();
+  const byCat: Record<string, GeneratedQuestion[]> = {};
+  let dropped = 0;
+  for (const r of parsed.data.questions) {
+    const category = r.category as ObjectiveCategory;
+    if (!(category in alloc)) { dropped++; continue; }
+    const options = r.options.map((o) => o.trim());
+    const check = mcqSchema.safeParse({ text: r.text, options, answer: r.answer, difficulty: r.difficulty });
+    if (!check.success || options.some((o) => BANNED_OPTION.test(o))) { dropped++; continue; }
+    const key = norm(check.data.text);
+    if (seen.has(key)) { dropped++; continue; }
+    seen.add(key);
+    let skill: string | undefined;
+    if (category === "Technical") skill = jobSkills.find((s) => r.skill && skillMatchesStrict(r.skill, s)) ?? jobSkills.find((s) => r.skill?.toLowerCase() === s.toLowerCase());
+    else skill = category === "Aptitude" ? "Quantitative Aptitude" : "Logical Reasoning";
+    (byCat[category] ??= []).push({ category, text: check.data.text, options: check.data.options, answer: check.data.answer, difficulty: check.data.difficulty, skill });
+  }
+  const out: GeneratedQuestion[] = [];
+  for (const [cat, n] of Object.entries(alloc) as [ObjectiveCategory, number][]) {
+    const got = byCat[cat] ?? [];
+    if (got.length < n) throw new ApiError(502, `The AI returned ${got.length} usable ${cat} question(s) out of ${n} requested. Try again, or build the assessment from the question bank.`);
+    out.push(...got.slice(0, n).map(shuffle));
+  }
+  return { questions: out, dropped };
+}
+
+/** Generate objective questions for a job with the configured AI provider (AI_PROVIDER, default Gemini). */
+export async function generateQuestions(job: JobBrief, alloc: Partial<Record<ObjectiveCategory, number>>): Promise<{ questions: GeneratedQuestion[]; provider: AiProvider; model: string }> {
+  const provider = aiProvider();
+  if (!(provider === "gemini" ? geminiConfigured() : claudeConfigured())) {
+    throw new ApiError(503, provider === "gemini" ? "AI generation isn't configured: set GOOGLE_API (or GEMINI_API_KEY) on the server." : "AI generation isn't configured: set ANTHROPIC_API_KEY (or Claude_API) on the server.");
+  }
+  const prompt = promptFor(job, alloc);
+  const { text, model } = provider === "gemini" ? await callGemini(prompt) : await callClaude(prompt);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    log.error("ai_questions_unparseable", { provider });
+    throw new ApiError(502, "The AI response couldn't be read. Try again.");
+  }
+  const { questions, dropped } = validateGenerated(raw, job, alloc);
+  log.info("assessment_questions_generated", { provider, model, jobId: job.id, count: questions.length, dropped });
+  return { questions, provider, model };
+}
+
+async function callGemini(prompt: string) {
+  try {
+    return await geminiJson({ system: SYSTEM, parts: [{ text: prompt }], schema: QUESTIONS_JSON_SCHEMA, temperature: 0.7, timeoutMs: 180_000 });
+  } catch (e) {
+    if (!(e instanceof GeminiError)) throw e;
+    log.error("gemini_error", { op: "questions", kind: e.kind, status: e.status, message: e.message.slice(0, 300) });
+    switch (e.kind) {
+      case "auth": throw new ApiError(503, "The AI service rejected the API key. Check GOOGLE_API / GEMINI_API_KEY.");
+      case "rate_limit": throw new ApiError(429, "The AI service is rate-limiting requests or its quota is used up. Try again later, or build the assessment from the question bank.");
+      case "truncated": throw new ApiError(422, "Too many questions for one pass. Lower the question count and try again.");
+      case "blocked": throw new ApiError(422, "The AI service declined this request.");
+      case "network": throw new ApiError(502, "Couldn't reach the AI service. Check the server's internet connection.");
+      default: throw new ApiError(502, "The AI service is unavailable right now. Try again shortly.");
+    }
+  }
+}
+
+async function callClaude(prompt: string) {
+  let msg: Anthropic.Beta.BetaMessage;
+  try {
+    msg = await claude().beta.messages.create({
+      model: CLAUDE_MODEL,
+      max_tokens: 32000,
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      system: SYSTEM,
+      output_config: { effort: "low", format: { type: "json_schema", schema: QUESTIONS_JSON_SCHEMA } },
+      messages: [{ role: "user", content: prompt }],
+    });
+  } catch (e) {
+    if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) throw new ApiError(503, "The AI service rejected the API key. Check ANTHROPIC_API_KEY / Claude_API.");
+    if (e instanceof Anthropic.RateLimitError) throw new ApiError(429, "The AI service is rate-limiting requests. Try again later, or build the assessment from the question bank.");
+    if (e instanceof Anthropic.APIConnectionError) throw new ApiError(502, "Couldn't reach the AI service. Check the server's internet connection.");
+    if (e instanceof Anthropic.APIError) {
+      log.error("claude_api_error", { op: "questions", status: e.status });
+      throw new ApiError(502, "The AI service is unavailable right now. Try again shortly.");
+    }
+    throw e;
+  }
+  if (msg.stop_reason === "refusal") throw new ApiError(422, "The AI service declined this request.");
+  if (msg.stop_reason === "max_tokens") throw new ApiError(422, "Too many questions for one pass. Lower the question count and try again.");
+  return { text: msg.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join(""), model: msg.model };
+}
