@@ -5,6 +5,7 @@ import type { AssessmentCategory, Difficulty } from "@/lib/mock/types";
 import { skillMatchesStrict } from "@/lib/mock/logic";
 import { mcqSchema } from "@/lib/validation/assessment";
 import { OpenAIError, openaiConfigured, openaiJson } from "../ai/openai";
+import { isIdentifier, runJsTests } from "../code-runner";
 import { ApiError } from "../errors";
 import { log } from "../logger";
 import type { AiProvider } from "./resume-extract";
@@ -153,4 +154,157 @@ async function callOpenAI(prompt: string) {
       default: throw new ApiError(502, "The AI service is unavailable right now. Try again shortly.");
     }
   }
+}
+
+/* ------------------------------ coding challenges ------------------------------ */
+/*
+ * Logic (algorithmic) challenges in JavaScript that are EXECUTED: the candidate implements one function,
+ * which is run in a sandbox (lib/server/code-runner.ts) against JSON test cases — like an online judge.
+ */
+export type GeneratedChallenge = {
+  title: string;
+  difficulty: Difficulty;
+  languages: string[];
+  description: string;
+  entry: string;
+  starter: string;
+  solution: string;
+  signals: string[];
+  tests: { input: string; expected: string; hidden: boolean }[];
+  skills: string[];
+};
+
+export const CHALLENGES_JSON_SCHEMA = obj({
+  challenges: {
+    type: "array",
+    items: obj({
+      title: str,
+      difficulty: { type: "string", enum: ["Easy", "Medium", "Hard"] },
+      functionName: str,
+      params: { type: "array", items: str },
+      description: str,
+      solution: str,
+      tests: { type: "array", items: obj({ args: str, expected: str, hidden: { type: "boolean" } }) },
+      skills: { type: "array", items: str },
+    }),
+  },
+});
+
+const CODING_SYSTEM = `You write programming challenges for a pre-interview assessment. The candidate's code is RUN against your test cases (like LeetCode / HackerRank), so the tests must be exactly right.
+- Logic and problem-solving only: arrays, strings, hash maps/sets, sorting, searching, two pointers, sliding window, stacks/queues, recursion, simple dynamic programming, intervals, matrices, number manipulation. NOT user-interface, DOM, HTML/CSS, React, framework, network, database or file tasks.
+- Language: plain JavaScript (ES2020). One top-level function; no classes, no imports, no console input, no randomness, no dates.
+- functionName: a camelCase identifier. params: the parameter names in order.
+- description: the problem statement with the function signature, what each parameter is, what to return, constraints, and one short worked example. At most 150 words.
+- solution: a complete, correct reference implementation as "function functionName(params) { ... }", 8–40 lines, efficient for the constraints, handling every edge case.
+- tests: 6 cases. "args" is a JSON array of the arguments in order (e.g. "[[1,2,3], 4]"), "expected" is the JSON of the exact return value (e.g. "[0,2]", "true", "\\"abc\\"", "null"). Cover normal cases and edge cases (empty input, single element, duplicates, negatives, limits). The first 2 have hidden=false (shown to the candidate as examples); the other 4 have hidden=true.
+- Results are compared as JSON: if the order of a returned array doesn't matter, say in the description that it must be sorted ascending, and make the solution sort it.
+- difficulty: matched to the role's experience range (0–2 years: Easy/Medium; 3+ years: Medium/Hard).
+- skills: the job skills this tests (exact names from the lists), usually the programming language and "Data Structures" / "Problem Solving" if listed.
+- Never repeat a challenge, and don't reuse well-known names like "Two Sum" verbatim.`;
+
+function codingPrompt(job: JobBrief, n: number) {
+  return `Write ${n} coding challenge(s) for this job.
+
+<job>
+Title: ${job.title}
+Department: ${job.department}
+Experience: ${job.minExp}–${job.maxExp} years
+Required skills: ${job.skills.join(", ") || "(none listed)"}
+Optional skills: ${job.optionalSkills.join(", ") || "(none listed)"}
+</job>`;
+}
+
+const rawChallengesSchema = z.object({
+  challenges: z.array(
+    z.object({
+      title: z.string(), difficulty: z.string(), functionName: z.string(), params: z.array(z.string()), description: z.string(), solution: z.string(),
+      tests: z.array(z.object({ args: z.string(), expected: z.string(), hidden: z.boolean() })), skills: z.array(z.string()),
+    }),
+  ),
+});
+
+const isJsonArray = (s: string) => {
+  try {
+    return Array.isArray(JSON.parse(s));
+  } catch {
+    return false;
+  }
+};
+const isJson = (s: string) => {
+  try {
+    JSON.parse(s);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Keep only challenges that can be graded fairly by running them: the reference solution must pass
+ * EVERY test in the sandbox, and the empty starter must fail at least one (so the tests check something).
+ */
+export async function validateChallenges(raw: unknown, job: JobBrief): Promise<GeneratedChallenge[]> {
+  const parsed = rawChallengesSchema.safeParse(raw);
+  if (!parsed.success) return [];
+  const jobSkills = [...job.skills, ...job.optionalSkills];
+  const seen = new Set<string>();
+  const out: GeneratedChallenge[] = [];
+  for (const c of parsed.data.challenges) {
+    const title = c.title.trim().slice(0, 120);
+    const entry = c.functionName.trim();
+    const params = c.params.map((p) => p.trim());
+    const solution = c.solution.trim();
+    const tests = c.tests.map((t) => ({ input: t.args.trim(), expected: t.expected.trim(), hidden: t.hidden })).filter((t) => isJsonArray(t.input) && isJson(t.expected)).slice(0, 8);
+    if (!title || seen.has(title.toLowerCase()) || !isIdentifier(entry) || !params.every(isIdentifier) || c.description.trim().length < 40) continue;
+    if (tests.length < 4 || !tests.some((t) => !t.hidden) || !tests.some((t) => t.hidden) || solution.length < 40) continue;
+    const starter = `function ${entry}(${params.join(", ")}) {\n  // your code here\n}`;
+    const [ref, empty] = await Promise.all([runJsTests(solution, entry, tests), runJsTests(starter, entry, tests)]);
+    if (!ref.every((r) => r.pass)) {
+      log.info("coding_challenge_rejected", { title, reason: "reference solution failed its own tests", failed: ref.filter((r) => !r.pass).length });
+      continue;
+    }
+    if (empty.every((r) => r.pass)) continue; // tests that an empty function passes check nothing
+    seen.add(title.toLowerCase());
+    const skills = c.skills.map((s) => jobSkills.find((j) => skillMatchesStrict(s, j)) ?? jobSkills.find((j) => j.toLowerCase() === s.toLowerCase())).filter((s): s is string => !!s);
+    const difficulty = (["Easy", "Medium", "Hard"].includes(c.difficulty) ? c.difficulty : "Medium") as Difficulty;
+    out.push({ title, difficulty, languages: ["JavaScript"], description: c.description.trim().slice(0, 2000), entry, starter, solution, signals: [], tests, skills: [...new Set(skills)] });
+  }
+  return out;
+}
+
+async function requestChallenges(job: JobBrief, n: number, avoid: string[]) {
+  const avoidText = avoid.length ? `\n\nDo not repeat these challenges: ${avoid.join("; ")}.` : "";
+  let res: { text: string; model: string };
+  try {
+    res = await openaiJson({ system: CODING_SYSTEM, content: [{ type: "input_text", text: codingPrompt(job, n) + avoidText }], schema: CHALLENGES_JSON_SCHEMA, schemaName: "challenges", maxOutputTokens: 12_000, timeoutMs: 180_000 });
+  } catch (e) {
+    if (!(e instanceof OpenAIError)) throw e;
+    log.error("openai_error", { op: "challenges", kind: e.kind, status: e.status, message: e.message.slice(0, 300) });
+    throw new ApiError(502, "The AI service couldn't generate coding challenges right now.");
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(res.text);
+  } catch {
+    return { usable: [] as GeneratedChallenge[], model: res.model };
+  }
+  return { usable: await validateChallenges(raw, job), model: res.model };
+}
+
+/**
+ * Generate `n` executable, job-relevant logic challenges with OpenAI. Challenges that fail validation
+ * are asked for once more. Throws ApiError when none usable come back.
+ */
+export async function generateChallenges(job: JobBrief, n: number): Promise<{ challenges: GeneratedChallenge[]; model: string }> {
+  if (!openaiConfigured()) throw new ApiError(503, "AI generation isn't configured: set OPENAI_API_KEY and OPENAI_MODEL on the server.");
+  const first = await requestChallenges(job, n, []);
+  let challenges = first.usable.slice(0, n);
+  if (challenges.length < n) {
+    const more = await requestChallenges(job, n - challenges.length, challenges.map((c) => c.title)).catch(() => ({ usable: [] as GeneratedChallenge[], model: first.model }));
+    const titles = new Set(challenges.map((c) => c.title.toLowerCase()));
+    challenges = [...challenges, ...more.usable.filter((c) => !titles.has(c.title.toLowerCase()))].slice(0, n);
+  }
+  log.info("coding_challenges_generated", { jobId: job.id, requested: n, usable: challenges.length, model: first.model });
+  if (!challenges.length) throw new ApiError(502, "The AI returned no usable coding challenges.");
+  return { challenges, model: first.model };
 }

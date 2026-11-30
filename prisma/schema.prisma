@@ -69,6 +69,7 @@ model Job {
   applications Application[]
   assessments  Assessment[]
   offers       Offer[]
+  challenges   Challenge[]
 
   @@index([status])
 }
@@ -93,6 +94,9 @@ model Candidate {
   resume        Json     @default("{}")
   /// Object key in the private resume bucket (never a public URL)
   resumeFileKey String?
+  /// Object key of the photo the candidate captured in the assessment portal (private bucket)
+  photoKey        String?
+  photoCapturedAt DateTime? @db.Timestamptz(3)
   addedAt       DateTime @default(now()) @db.Timestamptz(3)
   updatedAt     DateTime @updatedAt @db.Timestamptz(3)
 
@@ -136,6 +140,10 @@ model Application {
   /// outcome of the automatic assessment invitation after screening:
   /// { outcome: "Invited" | "Not invited", reason?, invitationId?, at }
   autoInvite      Json?
+  /// HR "Resend invite" uses (new assessment + coding, new link); max 2
+  inviteResends    Int      @default(0)
+  /// HR "Reset assessment" uses (retake with a different assessment after a completed attempt); max 2
+  assessmentResets Int      @default(0)
   updatedAt       DateTime  @updatedAt @db.Timestamptz(3)
 
   history     StageEvent[]
@@ -197,9 +205,21 @@ model Challenge {
   signals     String[]
   /// [{input, expected, hidden?}] — hidden tests are never sent to candidates
   tests       Json     @default("[]")
+  /// "generated" = written by AI for one job's assessment pool; "library" = legacy shared challenges (hidden)
+  source      String   @default("library")
+  /// Job the challenge was generated for (generated challenges only)
+  jobId       String?
+  job         Job?     @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  /// Function the candidate implements. Set = the challenge is EXECUTED (sandboxed JS) against its tests;
+  /// unset = legacy keyword heuristic
+  entry       String?
+  /// Reference solution shown to HR in the assessment preview; never sent to candidates
+  solution    String   @default("")
   createdAt   DateTime @default(now()) @db.Timestamptz(3)
 
   usedIn AssessmentChallenge[]
+
+  @@index([jobId])
 }
 
 model Assessment {
@@ -520,4 +540,15 @@ model RateLimit {
   key       String   @id
   count     Int
   resetAt   DateTime @db.Timestamptz(3)
+}
+
+/// Organisation-wide settings (single row, id "default"), edited on the HR Settings → Company tab.
+model OrgSettings {
+  id          String   @id @default("default")
+  companyName String   @default("")
+  careersUrl  String   @default("")
+  currency    String   @default("INR (₹)")
+  timeZone    String   @default("Asia/Kolkata (UTC+5:30)")
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+  updatedBy   String   @default("")
 }

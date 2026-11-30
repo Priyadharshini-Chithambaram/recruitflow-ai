@@ -5,7 +5,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Loader2, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { EmptyState, FilterSelect, Initials, PageHeader, SimBadge, StatusBadge } from "@/components/ui-kit";
+import { EmptyState, FilterSelect, Initials, PageHeader, StatusBadge } from "@/components/ui-kit";
 import { applicationActions, sel, useDb } from "@/lib/mock/store";
 import { SCREENING_THRESHOLD } from "@/lib/mock/logic";
 import { cn } from "@/lib/utils";
@@ -56,9 +56,6 @@ export default function ScreeningPage() {
             {l}
           </button>
         ))}
-        <span className="ml-auto">
-          <SimBadge label="Seeded scores are sample data" />
-        </span>
       </div>
       <div className="grid gap-3">
         {rows.map((a, i) => {

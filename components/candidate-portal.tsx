@@ -25,8 +25,10 @@ type Overview = {
   attempt: { status: string; startedAt: string | null; deadlineAt: string | null; submittedAt: string | null; durationMin: number };
   serverNow: string;
 };
-type Q = { id: string; text: string; type: string; options: string[]; category: string; difficulty: string; marks: number };
-type C = { id: string; title: string; difficulty: string; languages: string[]; description: string; starter: string; timeLimit: number; samples: { input: string; expected: string }[]; marks: number };
+type Q = { id: string; text: string; type: string; options: string[]; difficulty: string; marks: number };
+type C = { id: string; title: string; difficulty: string; languages: string[]; description: string; starter: string; timeLimit: number; samples: { input: string; expected: string }[]; marks: number; runnable?: boolean; entry?: string };
+/** Result of "Run code" on the sample tests. */
+type RunOut = { results: { input: string; expected: string; pass: boolean; actual: string | null; error: string | null; logs: string[]; ms: number }[]; passed: number; total: number };
 type Item = { kind: "q"; q: Q; section: string } | { kind: "c"; c: C; section: string };
 type Delta = { answers: Record<string, number | null>; code: Record<string, string>; flagged?: string[]; currentIndex?: number };
 type Res<T> = { ok: true; data: T } | { ok: false; status: number; error: string; details?: { status?: string } };
@@ -39,6 +41,8 @@ const profileStorageKey = (token: string) => {
   for (const char of token) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0;
   return `tf-assessment-profile-${hash.toString(36)}`;
 };
+/** Candidate-facing labels: multiple-choice questions are one block (no Aptitude/Reasoning/Technical names). */
+const sectionLabel = (s: string) => (s === "Coding" ? "Coding challenges" : "Questions");
 const fmt = (s: number) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -91,7 +95,7 @@ export function CandidatePortal({ token }: { token: string }) {
     [token]
   );
 
-  const [phase, setPhase] = useState<"loading" | "error" | "welcome" | "instructions" | "running" | "submitting" | "done">("loading");
+  const [phase, setPhase] = useState<"loading" | "error" | "verify" | "photo" | "instructions" | "running" | "submitting" | "done">("loading");
   const [error, setError] = useState<{ status: number; message: string; kind?: string } | null>(null);
   const [ov, setOv] = useState<Overview | null>(null);
   const [items, setItems] = useState<Item[]>([]);
@@ -108,6 +112,11 @@ export function CandidatePortal({ token }: { token: string }) {
   const [starting, setStarting] = useState(false);
   const [profileReady, setProfileReady] = useState(false);
   const [profileName, setProfileName] = useState("");
+  const [profileEmail, setProfileEmail] = useState("");
+  const [verifying, setVerifying] = useState(false);
+  const [savingPhoto, setSavingPhoto] = useState(false);
+  const [runs, setRuns] = useState<Record<string, RunOut>>({});
+  const [running, setRunning] = useState<string | null>(null);
   const [profilePhoto, setProfilePhoto] = useState("");
   const [cameraOpen, setCameraOpen] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
@@ -124,16 +133,17 @@ export function CandidatePortal({ token }: { token: string }) {
     try {
       const saved = window.localStorage.getItem(localProfileKey);
       if (saved) {
-        const profile = JSON.parse(saved) as { name?: unknown; photo?: unknown };
+        const profile = JSON.parse(saved) as { name?: unknown; email?: unknown; photo?: unknown };
         if (typeof profile.name === "string" && typeof profile.photo === "string") {
           setProfileName(profile.name);
+          if (typeof profile.email === "string") setProfileEmail(profile.email);
           setProfilePhoto(profile.photo);
         } else {
-          setProfileError("The saved profile details are invalid. Please enter your name and take a new photo.");
+          setProfileError("The saved profile details are invalid. Please enter your details again.");
         }
       }
     } catch {
-      setProfileError("Could not read the saved profile from this browser. Please enter your name and take a new photo.");
+      setProfileError("Could not read the saved profile from this browser. Please enter your details again.");
     } finally {
       setProfileReady(true);
     }
@@ -142,12 +152,11 @@ export function CandidatePortal({ token }: { token: string }) {
   useEffect(() => {
     if (!profileReady) return;
     try {
-      window.localStorage.setItem(localProfileKey, JSON.stringify({ name: profileName, photo: profilePhoto }));
-      setProfileError(null);
+      window.localStorage.setItem(localProfileKey, JSON.stringify({ name: profileName, email: profileEmail, photo: profilePhoto }));
     } catch {
       setProfileError("Could not save your profile in this browser. Free some browser storage and try again.");
     }
-  }, [localProfileKey, profileName, profilePhoto, profileReady]);
+  }, [localProfileKey, profileName, profileEmail, profilePhoto, profileReady]);
 
   useEffect(() => {
     if (!cameraOpen) return;
@@ -188,7 +197,7 @@ export function CandidatePortal({ token }: { token: string }) {
       }
       return fail(r);
     }
-    const its: Item[] = [...r.data.questions.map((q) => ({ kind: "q" as const, q, section: q.category })), ...r.data.challenges.map((c) => ({ kind: "c" as const, c, section: "Coding" }))];
+    const its: Item[] = [...r.data.questions.map((q) => ({ kind: "q" as const, q, section: "Questions" })), ...r.data.challenges.map((c) => ({ kind: "c" as const, c, section: "Coding" }))];
     setItems(its);
     setAnswers(r.data.saved.answers ?? {});
     setCode(r.data.saved.code ?? {});
@@ -206,7 +215,7 @@ export function CandidatePortal({ token }: { token: string }) {
       if (!o) return;
       if (o.status === "Completed") setPhase("done");
       else if (o.attempt.status === "In Progress") await loadQuestions();
-      else setPhase("welcome");
+      else setPhase("verify");
     })();
   }, [loadOverview, loadQuestions]);
 
@@ -261,17 +270,27 @@ export function CandidatePortal({ token }: { token: string }) {
   );
 
   useEffect(() => {
+    // The link is single-use once started: leaving the page submits the assessment when it is reopened.
+    // Ask before leaving, and send any unsaved answers on the way out (keepalive survives the tab closing).
     const warn = (e: BeforeUnloadEvent) => {
-      if (!isEmpty(pending.current) && !submitted.current) e.preventDefault();
+      if (phase === "running" && !submitted.current) e.preventDefault();
+    };
+    const onHide = () => {
+      const d = pending.current;
+      if (phase !== "running" || submitted.current || isEmpty(d)) return;
+      pending.current = emptyDelta();
+      void fetch("/api/portal/answers", { method: "PUT", keepalive: true, credentials: "omit", headers: { [TOKEN_HEADER]: token, "Content-Type": "application/json" }, body: JSON.stringify(d) }).catch(() => undefined);
     };
     window.addEventListener("beforeunload", warn);
+    window.addEventListener("pagehide", onHide);
     const online = () => void flush();
     window.addEventListener("online", online);
     return () => {
       window.removeEventListener("beforeunload", warn);
+      window.removeEventListener("pagehide", onHide);
       window.removeEventListener("online", online);
     };
-  }, [flush]);
+  }, [flush, phase, token]);
 
   /* ------------------------------ timer + submit ------------------------------ */
   const remaining = deadline ? Math.max(0, Math.round((deadline - (now + offset)) / 1000)) : 0;
@@ -314,16 +333,57 @@ export function CandidatePortal({ token }: { token: string }) {
     if (phase === "running" && deadline && remaining === 0) void doSubmit(true);
   }, [phase, deadline, remaining, doSubmit]);
 
+  const identity = () => ({ email: profileEmail.trim() });
+
+  /** Step 1: the server checks the email against the invitation (the name is already known). Wrong details stay on this screen. */
+  const verify = async () => {
+    setProfileError(null);
+    setVerifying(true);
+    const r = await call<{ verified: true; name: string }>("/verify", { method: "POST", body: identity() });
+    setVerifying(false);
+    if (r.ok) {
+      setProfileName(r.data.name);
+      return setPhase("photo");
+    }
+    if (r.status === 400 || r.status === 403 || r.status === 429) return setProfileError(r.error);
+    fail(r);
+  };
+
+  /** Step 2: upload the captured photo (shown to the recruiter on the candidate profile), then continue. */
+  const savePhotoAndContinue = async () => {
+    setProfileError(null);
+    setSavingPhoto(true);
+    const r = await call<{ saved: true }>("/photo", { method: "POST", body: { ...identity(), photo: profilePhoto } });
+    setSavingPhoto(false);
+    if (r.ok) return setPhase("instructions");
+    if (r.status === 403) {
+      setPhase("verify");
+      return setProfileError(r.error);
+    }
+    if (r.status === 0 || r.status === 400 || r.status === 429 || r.status >= 500) return setProfileError(r.error);
+    fail(r);
+  };
+
   const start = async () => {
-    if (!profileName.trim() || !profilePhoto) {
-      setPhase("welcome");
-      setProfileError("Enter your name and capture a profile photo before starting.");
+    if (!profilePhoto) {
+      setPhase("photo");
+      setProfileError("Capture your photo before starting.");
       return;
     }
     setStarting(true);
-    const r = await call<Overview>("/start", { method: "POST" });
+    const r = await call<Overview>("/start", { method: "POST", body: identity() });
     setStarting(false);
-    if (!r.ok) return fail(r);
+    if (!r.ok) {
+      if (r.details?.status === "PhotoRequired") {
+        setPhase("photo");
+        return setProfileError(r.error);
+      }
+      if (r.status === 400 || r.status === 403 || r.status === 429) {
+        setPhase("verify");
+        return setProfileError(r.error);
+      }
+      return fail(r);
+    }
     setOv(r.data);
     await loadQuestions();
   };
@@ -394,21 +454,28 @@ export function CandidatePortal({ token }: { token: string }) {
           <p className="mt-1 text-sm text-muted-foreground">
             Thank you, {profileName.trim() || ov.candidateFirstName}. Your responses for {ov.assessmentName} were recorded{ov.attempt.submittedAt ? ` on ${when(ov.attempt.submittedAt)}` : ""}.
           </p>
-          {ov.attempt.status === "Auto Submitted" && <p className="mt-2 text-sm text-muted-foreground">The time limit was reached, so your saved answers were submitted automatically.</p>}
+          {ov.attempt.status === "Auto Submitted" && <p className="mt-2 text-sm text-muted-foreground">Your saved answers were submitted automatically (time ran out, or the link was opened again after starting).</p>}
           <p className="mt-4 text-sm">The recruiter will review your assessment and contact you about next steps.</p>
           <p className="mt-4 text-xs text-muted-foreground">You can close this window. This link can&apos;t be used again.</p>
         </div>
       </Shell>
     );
 
-  if (phase === "welcome")
+  const steps = (n: number) => (
+    <p className="mb-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+      Step {n} of 3 · {["Verify your details", "Capture your photo", "Instructions"][n - 1]}
+    </p>
+  );
+
+  if (phase === "verify")
     return (
       <Shell>
         <div className="rounded-2xl border bg-card p-8 shadow-card">
-          <p className="text-sm text-muted-foreground">Hi {profileName.trim() || ov.candidateFirstName},</p>
+          {steps(1)}
+          <p className="text-sm text-muted-foreground">Hi {ov.candidateFirstName},</p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">Welcome to your assessment</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            You&apos;ve been invited to the <b className="text-foreground">{ov.assessmentName}</b> for the <b className="text-foreground">{ov.jobTitle}</b> role. No account or login is needed.
+            You&apos;ve been invited to the <b className="text-foreground">{ov.assessmentName}</b> for the <b className="text-foreground">{ov.jobTitle}</b> role.
           </p>
           <div className="mt-6 grid grid-cols-3 gap-3 text-center">
             {[
@@ -423,17 +490,45 @@ export function CandidatePortal({ token }: { token: string }) {
             ))}
           </div>
           <p className="mt-4 text-xs text-muted-foreground">Link valid until {when(ov.expiresAt)}.</p>
-          <div className="mt-6 space-y-3">
-            <label htmlFor="candidate-profile-name" className="block text-sm font-medium">Your full name</label>
+          <form
+            className="mt-6 space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void verify();
+            }}
+          >
+            <p className="text-sm">Confirm it&apos;s you: enter the email address you applied with.</p>
+            <label htmlFor="candidate-profile-email" className="block text-sm font-medium">Email address</label>
             <input
-              id="candidate-profile-name"
-              value={profileName}
-              onChange={(e) => setProfileName(e.target.value)}
-              autoComplete="name"
-              maxLength={120}
-              placeholder="Enter your name"
+              id="candidate-profile-email"
+              type="email"
+              value={profileEmail}
+              onChange={(e) => (setProfileEmail(e.target.value), setProfileError(null))}
+              autoComplete="email"
+              maxLength={254}
+              placeholder="you@example.com"
               className="h-10 w-full rounded-lg border bg-background px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
             />
+            {profileError && <p role="alert" className="text-sm text-destructive">{profileError}</p>}
+            <Button type="submit" className="mt-3 w-full" disabled={!profileReady || verifying || !profileEmail.trim()}>
+              {verifying ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />} Verify &amp; continue
+            </Button>
+          </form>
+        </div>
+      </Shell>
+    );
+
+  if (phase === "photo")
+    return (
+      <Shell>
+        <div className="rounded-2xl border bg-card p-8 shadow-card">
+          {steps(2)}
+          <h1 className="text-xl font-semibold">Capture your photo</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            <CheckCircle2 className="mr-1 inline size-4 text-success" />
+            Details verified for {profileName.trim()}. Now take a clear photo of your face.
+          </p>
+          <div className="mt-6 space-y-3">
             <div className="rounded-xl border p-4">
               <p className="mb-3 text-sm font-medium">Profile photo</p>
               {cameraOpen ? (
@@ -458,13 +553,18 @@ export function CandidatePortal({ token }: { token: string }) {
                   </Button>
                 </div>
               )}
-              <p className="mt-3 text-xs text-muted-foreground">Your name and photo are saved in this browser only; they are not uploaded to the server.</p>
+              <p className="mt-3 text-xs text-muted-foreground">Your photo is shared with the recruiter to confirm your identity for this assessment.</p>
             </div>
             {profileError && <p role="alert" className="text-sm text-destructive">{profileError}</p>}
           </div>
-          <Button className="mt-6 w-full" disabled={!profileReady || !profileName.trim() || !profilePhoto || cameraOpen} onClick={() => setPhase("instructions")}>
-            Continue <ArrowRight className="size-4" />
-          </Button>
+          <div className="mt-6 flex gap-2">
+            <Button variant="outline" disabled={cameraOpen || savingPhoto} onClick={() => (setProfileError(null), setPhase("verify"))}>
+              <ArrowLeft className="size-4" /> Back
+            </Button>
+            <Button className="flex-1" disabled={!profilePhoto || cameraOpen || savingPhoto} onClick={() => void savePhotoAndContinue()}>
+              {savingPhoto ? <Loader2 className="size-4 animate-spin" /> : null} Continue <ArrowRight className="size-4" />
+            </Button>
+          </div>
         </div>
       </Shell>
     );
@@ -473,29 +573,31 @@ export function CandidatePortal({ token }: { token: string }) {
     return (
       <Shell>
         <div className="rounded-2xl border bg-card p-8 shadow-card">
+          {steps(3)}
           <h1 className="text-xl font-semibold">Instructions</h1>
           <ul className="mt-4 space-y-2 text-sm">
             <li>
               • You have <b>{ov.durationMin} minutes</b> from the moment you click <b>Start assessment</b>. The timer runs on our server and can&apos;t be paused — refreshing or closing the page doesn&apos;t stop it. Answers are submitted automatically when time runs out.
             </li>
-            <li>• You can move between questions and sections freely, and flag questions to revisit.</li>
-            <li>• Your answers are saved to our server as you go. If you lose your connection or refresh, reopen this link to continue where you left off.</li>
+            <li>• You can move between questions freely, and flag questions to revisit.</li>
+            <li>• Your answers are saved to our server as you go.</li>
+            <li>
+              • <b>This link works only once.</b> Don&apos;t close, refresh or leave this tab after you start — if the link is opened again, the answers you&apos;ve given so far are submitted automatically and the assessment ends.
+            </li>
             <li>• Review all answers before the final submit — you can submit only once.</li>
             {ov.sections.some((s) => s.name === "Coding") && (
               <li>
-                • Coding answers are scored after you submit by an <b>automated heuristic check</b> — your code is <b>not executed</b>.
+                • Coding challenges are in <b>JavaScript</b>. Use <b>Run code</b> to execute your function against the sample tests as often as you like; after you submit, it is also run against hidden tests to score it.
               </li>
             )}
           </ul>
           <div className="mt-5 rounded-xl border p-4">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Sections</p>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">What&apos;s included</p>
             <ul className="space-y-1 text-sm">
               {ov.sections.map((s) => (
                 <li key={s.name} className="flex justify-between">
-                  <span>{s.name}</span>
-                  <span className="font-mono text-muted-foreground">
-                    {s.count} {s.name === "Coding" ? "challenge(s)" : "questions"}
-                  </span>
+                  <span>{s.name === "Coding" ? "Coding challenges" : "Multiple-choice questions"}</span>
+                  <span className="font-mono text-muted-foreground">{s.count}</span>
                 </li>
               ))}
             </ul>
@@ -504,10 +606,10 @@ export function CandidatePortal({ token }: { token: string }) {
             <Checkbox checked={consent} onCheckedChange={(v) => setConsent(Boolean(v))} className="mt-0.5" /> I&apos;ll complete this assessment myself without outside help.
           </label>
           <div className="mt-6 flex gap-2">
-            <Button variant="outline" onClick={() => setPhase("welcome")}>
+            <Button variant="outline" onClick={() => setPhase("photo")}>
               <ArrowLeft className="size-4" /> Back
             </Button>
-            <Button className="flex-1" disabled={!consent || starting || !profileName.trim() || !profilePhoto} onClick={start}>
+            <Button className="flex-1" disabled={!consent || starting || !profilePhoto} onClick={start}>
               {starting ? <Loader2 className="size-4 animate-spin" /> : <PlayCircle className="size-4" />} Start assessment
             </Button>
           </div>
@@ -544,6 +646,14 @@ export function CandidatePortal({ token }: { token: string }) {
   const setSource = (cid: string, v: string) => {
     setCode((c) => ({ ...c, [cid]: v }));
     queue({ code: { [cid]: v } });
+  };
+  /** Execute the current code on the server (sandboxed) against the sample tests. */
+  const runSamples = async (c: C) => {
+    setRunning(c.id);
+    const r = await call<RunOut>("/run", { method: "POST", body: { challengeId: c.id, code: code[c.id] ?? c.starter } });
+    setRunning(null);
+    if (r.ok) setRuns((m) => ({ ...m, [c.id]: r.data }));
+    else toast.error(r.error);
   };
   const low = remaining <= 300;
 
@@ -594,7 +704,7 @@ export function CandidatePortal({ token }: { token: string }) {
           </div>
           {sections.map((s) => (
             <div key={s} className="mt-5">
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{s}</p>
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{sectionLabel(s)}</p>
               <div className="flex flex-wrap gap-1.5">
                 {items.map((it, i) =>
                   it.section !== s ? null : (
@@ -648,7 +758,7 @@ export function CandidatePortal({ token }: { token: string }) {
           const n = items.filter((it) => it.section === s);
           return (
             <button key={s} role="tab" aria-selected={s === item.section} onClick={() => go(first)} className={cn("rounded-full border px-3 py-1 text-xs font-medium", s === item.section ? "border-primary bg-ai text-primary-foreground" : "bg-card hover:border-primary/40")}>
-              {s} · {n.filter(isAnswered).length}/{n.length}
+              {sectionLabel(s)} · {n.filter(isAnswered).length}/{n.length}
             </button>
           );
         })}
@@ -657,8 +767,8 @@ export function CandidatePortal({ token }: { token: string }) {
         <div className="rounded-2xl border bg-card p-6 shadow-card">
           <div className="mb-4 flex items-center justify-between gap-2">
             <p className="text-xs font-medium text-muted-foreground">
-              Question {cur + 1} of {items.length} · {item.section}
-              {item.kind === "q" && ` · ${item.q.difficulty} · ${item.q.marks} mark`}
+              Question {cur + 1} of {items.length}
+              {item.kind === "q" ? ` · ${item.q.difficulty} · ${item.q.marks} mark` : " · Coding"}
             </p>
             <Button size="sm" variant={flagged.includes(id) ? "secondary" : "ghost"} onClick={() => toggleFlag(id)}>
               <Flag className={cn("size-4", flagged.includes(id) && "fill-warning text-warning")} /> {flagged.includes(id) ? "Flagged" : "Flag for review"}
@@ -728,11 +838,56 @@ export function CandidatePortal({ token }: { token: string }) {
                 className="mt-3 h-72 w-full resize-y rounded-lg border bg-navy p-3 font-mono text-xs leading-relaxed text-navy-foreground outline-none focus:ring-2 focus:ring-primary"
               />
               <div className="mt-2 flex flex-wrap items-center gap-2">
+                {item.c.runnable && (
+                  <Button size="sm" onClick={() => void runSamples(item.c)} disabled={running === item.c.id} data-testid="run-code">
+                    {running === item.c.id ? <Loader2 className="size-4 animate-spin" /> : <PlayCircle className="size-4" />} Run code
+                  </Button>
+                )}
                 <Button size="sm" variant="ghost" onClick={() => setSource(item.c.id, item.c.starter)}>
                   Reset code
                 </Button>
-                <span className="text-xs text-muted-foreground">Your code is saved automatically and checked after you submit (not executed).</span>
+                <span className="text-xs text-muted-foreground">
+                  {item.c.runnable
+                    ? "Saved automatically. Run checks the sample tests; hidden tests are run after you submit."
+                    : "Your code is saved automatically and checked after you submit."}
+                </span>
               </div>
+              {item.c.runnable && runs[item.c.id] && (
+                <div className="mt-3 rounded-lg border" data-testid="run-results">
+                  <p className={cn("border-b px-3 py-2 text-sm font-medium", runs[item.c.id].passed === runs[item.c.id].total ? "text-success" : "text-destructive")}>
+                    {runs[item.c.id].passed}/{runs[item.c.id].total} sample tests passed
+                  </p>
+                  <ul className="divide-y text-xs">
+                    {runs[item.c.id].results.map((t, i) => (
+                      <li key={i} className="space-y-1 px-3 py-2 font-mono">
+                        <p className="flex items-center gap-2 font-sans font-medium">
+                          {t.pass ? <CheckCircle2 className="size-3.5 text-success" /> : <XCircle className="size-3.5 text-destructive" />} Test {i + 1}
+                          <span className="font-normal text-muted-foreground">{t.ms} ms</span>
+                        </p>
+                        <p>
+                          <span className="text-muted-foreground">input </span>
+                          {t.input}
+                        </p>
+                        <p>
+                          <span className="text-muted-foreground">expected </span>
+                          {t.expected}
+                        </p>
+                        {t.error ? (
+                          <p className="text-destructive">{t.error}</p>
+                        ) : (
+                          <p className={t.pass ? "text-success" : "text-destructive"}>
+                            <span className="text-muted-foreground">returned </span>
+                            {t.actual}
+                          </p>
+                        )}
+                        {t.logs.length > 0 && (
+                          <pre className="mt-1 whitespace-pre-wrap rounded bg-muted px-2 py-1 text-[11px] text-muted-foreground">{t.logs.join("\n")}</pre>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </>
           )}
 
@@ -752,7 +907,7 @@ export function CandidatePortal({ token }: { token: string }) {
 
         <aside className="space-y-4">
           <div className="rounded-2xl border bg-card p-4 shadow-card">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{item.section} questions</p>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{sectionLabel(item.section)}</p>
             <div className="grid grid-cols-6 gap-1.5">
               {sectionItems.map(([it, i]) => (
                 <button

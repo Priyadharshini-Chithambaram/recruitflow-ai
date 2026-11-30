@@ -88,8 +88,8 @@ export function AssessmentFormDialog({
       return;
     }
     const { assessment: saved, notes, regenerated } = r.value;
-    if (assessment) toast.success(regenerated ? `Questions regenerated · ${saved.questionCount} items (${saved.generatedBy})` : "Assessment updated");
-    else toast.success(`Draft created · ${saved.questionCount} items (${saved.generatedBy}). Review the questions, then activate it.`);
+    if (assessment) toast.success(regenerated ? `Questions regenerated · ${saved.questionCount} items` : "Assessment updated");
+    else toast.success(`Draft created · ${saved.questionCount} items. Review the questions, then activate it.`);
     notes.forEach((n) => toast.warning(n));
     onSaved?.(saved);
     onOpenChange(false);

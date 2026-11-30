@@ -33,6 +33,8 @@ export type ScoreResult = {
   codingScore: number | null;
   codingTests: Record<string, boolean[]>;
   skillScores: Record<string, number>;
+  /** "executed" when every coding challenge was run against its tests; "heuristic" when any used the legacy keyword check */
+  codingEvaluator: "executed" | "heuristic";
 };
 
 const ORDER = ["Aptitude", "Reasoning", "Technical"];
@@ -40,8 +42,9 @@ const pct = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 100) : 0);
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
- * One mark per MCQ. Each coding challenge is worth one mark, split across its sample checks
- * (heuristic evaluator: code is not executed — see codingEvaluator = "heuristic").
+ * One mark per MCQ. Each coding challenge is worth one mark, split across its tests: for executable
+ * challenges `executed[id]` holds the real pass/fail of every test (code run in the sandbox); legacy
+ * challenges without an entry function fall back to the keyword heuristic.
  * Only answers that are integers within the question's option range count; anything else is unanswered.
  */
 export function scoreAttempt(input: {
@@ -51,8 +54,10 @@ export function scoreAttempt(input: {
   code: Record<string, unknown>;
   passScore: number;
   jobSkills: string[];
+  /** challengeId → pass/fail per test from actually running the code (executable challenges only) */
+  executed?: Record<string, boolean[]>;
 }): ScoreResult {
-  const { questions, challenges, answers, code, passScore, jobSkills } = input;
+  const { questions, challenges, answers, code, passScore, jobSkills, executed = {} } = input;
   if (!Number.isInteger(passScore) || passScore < 0 || passScore > 100) throw new Error(`Invalid pass score: ${passScore}`);
   const graded = questions.filter((q) => Number.isInteger(q.answer) && (q.answer as number) >= 0 && (q.answer as number) < q.options.length);
   if (graded.length !== questions.length) throw new Error(`${questions.length - graded.length} question(s) have no valid answer key`);
@@ -75,7 +80,7 @@ export function scoreAttempt(input: {
   let codingPoints = 0;
   for (const ch of challenges) {
     const src = typeof code[ch.id] === "string" ? (code[ch.id] as string) : ch.starter;
-    const res = simulateCodeEvaluation(src, ch as Challenge);
+    const res = executed[ch.id] ?? simulateCodeEvaluation(src, ch as Challenge);
     codingTests[ch.id] = res;
     codingPoints += res.filter(Boolean).length / Math.max(1, res.length);
   }
@@ -125,5 +130,6 @@ export function scoreAttempt(input: {
     codingScore,
     codingTests,
     skillScores,
+    codingEvaluator: challenges.every((c) => executed[c.id]) ? "executed" : "heuristic",
   };
 }

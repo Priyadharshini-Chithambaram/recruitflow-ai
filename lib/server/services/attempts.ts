@@ -9,6 +9,7 @@ import { log } from "../logger";
 import type { SessionUser } from "../session";
 import { ApiError } from "../errors";
 import { scoreAttempt, type ScoreResult } from "./scoring";
+import { runJsTests, type TestCase } from "../code-runner";
 
 type Tx = Prisma.TransactionClient;
 export const GRACE_MS = DEADLINE_GRACE_SEC * 1000;
@@ -26,11 +27,21 @@ export async function lockInvitation(tx: Tx, id: string) {
 async function computeScore(tx: Tx, a: AssessmentAttempt, jobSkills: string[]): Promise<ScoreResult> {
   const [questions, challenges] = await Promise.all([
     tx.question.findMany({ where: { id: { in: a.questionIds } }, select: { id: true, category: true, options: true, answer: true, skill: true } }),
-    tx.challenge.findMany({ where: { id: { in: a.challengeIds } }, select: { id: true, starter: true, signals: true, tests: true, skills: true } }),
+    tx.challenge.findMany({ where: { id: { in: a.challengeIds } }, select: { id: true, starter: true, signals: true, tests: true, skills: true, entry: true } }),
   ]);
   if (questions.length !== a.questionIds.length) throw new Error(`${a.questionIds.length - questions.length} assigned question(s) no longer exist`);
   if (challenges.length !== a.challengeIds.length) throw new Error(`${a.challengeIds.length - challenges.length} assigned challenge(s) no longer exist`);
+  // Executable challenges: run the candidate's code against EVERY test (hidden ones included) in the sandbox.
+  const code = (a.code ?? {}) as Record<string, unknown>;
+  const executed: Record<string, boolean[]> = {};
+  await Promise.all(
+    challenges.filter((c) => c.entry).map(async (c) => {
+      const src = typeof code[c.id] === "string" && (code[c.id] as string).trim() ? (code[c.id] as string) : c.starter;
+      executed[c.id] = (await runJsTests(src, c.entry!, c.tests as TestCase[])).map((r) => r.pass);
+    }),
+  );
   return scoreAttempt({
+    executed,
     questions,
     challenges: challenges.map((c) => ({ ...c, tests: c.tests as { input: string; expected: string; hidden?: boolean }[] })),
     answers: (a.answers ?? {}) as Record<string, unknown>,
@@ -75,7 +86,7 @@ async function persistScore(tx: Tx, a: AssessmentAttempt, s: ScoreResult, submit
       passed: s.passed,
       passScore: s.passScore,
       skillScores: s.skillScores,
-      codingEvaluator: "heuristic",
+      codingEvaluator: s.codingEvaluator,
       submittedAt,
       timeTakenMin: Math.max(1, Math.ceil((submittedAt.getTime() - a.startedAt.getTime()) / 60000)),
     },
@@ -94,10 +105,11 @@ async function persistScore(tx: Tx, a: AssessmentAttempt, s: ScoreResult, submit
 
 /**
  * Close an attempt and score it, exactly once. `submit` = the candidate pressed Submit (Auto Submitted
- * if that arrives after the deadline + grace); `deadline` = time ran out (sweep or late request).
+ * if that arrives after the deadline + grace); `deadline` = time ran out (sweep or late request);
+ * `reopened` = the one-time link was opened again after the attempt started (tab closed / refreshed).
  * If scoring fails the attempt is still closed with its answers kept and `scoringError` set, so HR can re-score.
  */
-export async function finalizeAttempt(attemptId: string, reason: "submit" | "deadline", actor: ExternalActor | "System") {
+export async function finalizeAttempt(attemptId: string, reason: "submit" | "deadline" | "reopened", actor: ExternalActor | "System") {
   return transaction(async (tx) => {
     await lockAttempt(tx, attemptId);
     const a = await tx.assessmentAttempt.findUniqueOrThrow({
@@ -122,7 +134,7 @@ export async function finalizeAttempt(attemptId: string, reason: "submit" | "dea
     await tx.invitation.update({ where: { id: a.invitationId }, data: { status: "Completed", submittedAt } });
     const ctx = { assessmentName: a.assessment.name, candidateName: a.application.candidate.name, stage: a.application.stage };
     if (score) await persistScore(tx, closed, score, submittedAt, ctx);
-    const what = status === "Submitted" ? "Submitted assessment" : "Assessment auto-submitted (time limit)";
+    const what = status === "Submitted" ? "Submitted assessment" : reason === "reopened" && !late ? "Assessment auto-submitted (link reopened)" : "Assessment auto-submitted (time limit)";
     await audit(tx, actor, what, `${ctx.candidateName} · ${ctx.assessmentName}${score ? ` → ${score.percentage}% (${score.passed ? "Pass" : "Fail"})` : " → scoring failed, answers kept"}`, {
       candidateId: a.candidateId,
       applicationId: a.applicationId,

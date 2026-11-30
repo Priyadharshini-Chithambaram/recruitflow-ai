@@ -212,22 +212,78 @@ export async function deleteResume(key: string): Promise<boolean> {
   }
 }
 
-/** RFC 6266 attachment header with an ASCII fallback and a UTF-8 filename*. */
-export function contentDisposition(fileName: string): string {
+/** RFC 6266 header with an ASCII fallback and a UTF-8 filename*. "inline" lets the browser display it (PDF viewer). */
+export function contentDisposition(fileName: string, disposition: "attachment" | "inline" = "attachment"): string {
   const clean = fileName.replace(/[\r\n"\\/]/g, "_").slice(0, 200) || "resume";
   const ascii = clean.replace(/[^\x20-\x7e]/g, "_");
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`;
+  return `${disposition}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`;
+}
+
+/** The stored file's bytes (server-side use only, e.g. converting a DOCX for preview). */
+export async function getResumeBytes(key: string): Promise<Buffer> {
+  requireStorage();
+  try {
+    const out = await s3().send(new GetObjectCommand({ Bucket: bucket(), Key: key }));
+    return Buffer.from(await out.Body!.transformToByteArray());
+  } catch (e) {
+    storageError("get", e);
+  }
+}
+
+/* ------------------------------ candidate photos ------------------------------ */
+/*
+ * The photo a candidate captures in the assessment portal. Same private bucket, its own prefix:
+ * <prefix>photos/<32 hex>.jpg, where the hex is an HMAC of the candidate id and the image hash, so the
+ * key reveals nothing and can't be guessed. Shown to staff only through short-lived signed URLs.
+ */
+const photoPattern = () => new RegExp(`^${keyPrefix().replace(/[-/]/g, (m) => `\\${m}`)}photos\\/[0-9a-f]{32}\\.jpg$`);
+
+export async function putPhoto(buf: Buffer, candidateId: string): Promise<string> {
+  requireStorage();
+  const sha = createHash("sha256").update(buf).digest("hex");
+  const key = `${keyPrefix()}photos/${createHmac("sha256", secret()).update(`photo-key:${candidateId}:${sha}`).digest("hex").slice(0, 32)}.jpg`;
+  try {
+    await s3().send(new PutObjectCommand({ Bucket: bucket(), Key: key, Body: buf, ContentType: "image/jpeg", ContentLength: buf.length, CacheControl: "private, no-store" }));
+  } catch (e) {
+    storageError("put-photo", e);
+  }
+  await assertNotPublic(key, true);
+  return key;
+}
+
+export async function signedPhotoUrl(key: string): Promise<{ url: string; expiresIn: number }> {
+  requireStorage();
+  if (!photoPattern().test(key)) throw new ApiError(404, "Photo not found.");
+  const expiresIn = urlTtlSeconds();
+  try {
+    const url = await getSignedUrl(s3(), new GetObjectCommand({ Bucket: bucket(), Key: key, ResponseContentType: "image/jpeg", ResponseCacheControl: "private, no-store" }), { expiresIn });
+    return { url, expiresIn };
+  } catch (e) {
+    storageError("sign-photo", e);
+  }
+}
+
+/** Best effort, like deleteResume. */
+export async function deletePhoto(key: string): Promise<boolean> {
+  if (!storageConfigured() || !photoPattern().test(key)) return false;
+  try {
+    await s3().send(new DeleteObjectCommand({ Bucket: bucket(), Key: key }));
+    return true;
+  } catch (e) {
+    log.error("storage_delete_failed", { name: e instanceof Error ? e.name : "Unknown", what: "photo" });
+    return false;
+  }
 }
 
 /** Short-lived presigned GET URL. Callers must authorize the user first. */
-export async function signedResumeUrl(key: string, fileName: string): Promise<{ url: string; expiresAt: string; expiresIn: number }> {
+export async function signedResumeUrl(key: string, fileName: string, disposition: "attachment" | "inline" = "attachment"): Promise<{ url: string; expiresAt: string; expiresIn: number }> {
   requireStorage();
   const expiresIn = urlTtlSeconds();
   const type = key.endsWith(".docx") ? RESUME_TYPES.docx.contentType : RESUME_TYPES.pdf.contentType;
   try {
     const url = await getSignedUrl(
       s3(),
-      new GetObjectCommand({ Bucket: bucket(), Key: key, ResponseContentDisposition: contentDisposition(fileName), ResponseContentType: type, ResponseCacheControl: "private, no-store" }),
+      new GetObjectCommand({ Bucket: bucket(), Key: key, ResponseContentDisposition: contentDisposition(fileName, disposition), ResponseContentType: type, ResponseCacheControl: "private, no-store" }),
       { expiresIn },
     );
     return { url, expiresIn, expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString() };

@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { EmptyState, Field, FilterSelect, Panel, SimBadge, StatusBadge } from "@/components/ui-kit";
+import { EmptyState, Field, FilterSelect, Panel, StatusBadge } from "@/components/ui-kit";
 import { AssessmentFormDialog } from "@/components/assessment-form";
 import { assessmentActions, sel, useDb } from "@/lib/mock/store";
 import type { Question } from "@/lib/mock/types";
@@ -115,7 +115,6 @@ export default function AssessmentDetailPage({ params }: { params: Promise<{ ass
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl font-semibold tracking-tight">{a.name}</h1>
             <StatusBadge value={a.status} />
-            <span className="rounded-full border px-2 py-0.5 text-[11px] text-muted-foreground" data-testid="assessment-source">{a.generatedBy}</span>
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
             <Link href={`/hr/jobs/${a.jobId}`} className="hover:text-primary">
@@ -206,15 +205,57 @@ export default function AssessmentDetailPage({ params }: { params: Promise<{ ass
       </Panel>
 
       {chs.length > 0 && (
-        <Panel title="Coding challenges" className="mt-6" action={<SimBadge label="Evaluation simulated" />}>
+        <Panel title="Coding challenges" className="mt-6" action={<span className="text-xs text-muted-foreground">Tick “Show answers” above to see tests and reference solutions</span>}>
           <ul className="space-y-3">
-            {chs.map((c) =>
+            {chs.map((c, idx) =>
               c ? (
                 <li key={c.id} className="rounded-lg border p-3">
+                  <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                    <span className="font-mono">C{idx + 1}</span>
+                    <span>{c.difficulty}</span>
+                    <span className="rounded bg-muted px-1.5">{c.languages.join(" / ")}</span>
+                    {c.skills.map((s) => (
+                      <span key={s} className="rounded bg-accent px-1.5 text-accent-foreground">
+                        {s}
+                      </span>
+                    ))}
+                    <span>{c.source === "generated" ? "AI-generated for this job" : "Legacy library"}</span>
+                  </div>
                   <p className="flex items-center gap-2 text-sm font-medium">
-                    <Code2 className="size-4 text-primary" /> {c.title} <span className="text-xs text-muted-foreground">{c.difficulty}</span>
+                    <Code2 className="size-4 text-primary" /> {c.title}
                   </p>
-                  <p className="mt-1 text-xs text-muted-foreground">{c.description}</p>
+                  <p className="mt-1 whitespace-pre-line text-xs text-muted-foreground">{c.description}</p>
+                  {showAnswers && (
+                    <div className="mt-3 space-y-3">
+                      <div>
+                        <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Starter code (what the candidate sees)</p>
+                        <pre className="overflow-x-auto rounded-lg bg-navy p-3 font-mono text-xs leading-relaxed text-navy-foreground">{c.starter}</pre>
+                      </div>
+                      {c.tests.length > 0 && (
+                        <div>
+                          <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Tests</p>
+                          <ul className="space-y-1 text-xs">
+                            {c.tests.map((t, i) => (
+                              <li key={i} className="rounded border px-2 py-1 font-mono">
+                                {t.input} → {t.expected}
+                                {t.hidden && <span className="ml-2 rounded bg-muted px-1.5 font-sans text-[10px] text-muted-foreground">hidden from candidate</span>}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      <div>
+                        <p className="mb-1 flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-success">
+                          <CheckCircle2 className="size-3" /> Reference solution
+                        </p>
+                        {c.solution ? (
+                          <pre className="overflow-x-auto rounded-lg border border-success/30 bg-success/5 p-3 font-mono text-xs leading-relaxed">{c.solution}</pre>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">No reference solution stored for this legacy challenge.</p>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </li>
               ) : null
             )}

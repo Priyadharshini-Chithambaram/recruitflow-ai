@@ -3,7 +3,7 @@ import { ASSESSMENT_POOL_SIZE, pickPoolAssessment, type PoolPick } from "./asses
 import { Prisma } from "@prisma/client";
 import { SCREENING_THRESHOLD } from "@/lib/mock/logic";
 import type { AssessmentResult as ResultDTO, AutoInviteOutcome, Invitation as InvitationDTO } from "@/lib/mock/types";
-import { OPEN_INVITATION_STATUSES, type InvitationCreateDTO, type ResultsQuery } from "@/lib/validation/portal";
+import { OPEN_INVITATION_STATUSES, REISSUE_LIMIT, type InvitationCreateDTO, type ResultsQuery } from "@/lib/validation/portal";
 import { prisma, transaction } from "../db";
 import { qualified } from "../db-schema";
 import { audit, type ExternalActor } from "../audit";
@@ -14,6 +14,7 @@ import { log } from "../logger";
 import { rateLimit } from "../rate-limit";
 import type { SessionUser } from "../session";
 import { hashToken, newInviteToken, sealToken, tokenHint, unsealToken } from "../tokens";
+import { candidateFacingName } from "@/lib/assessment-name";
 import { lockInvitation, sweepOverdue } from "./attempts";
 import { stamp } from "./candidates";
 
@@ -21,7 +22,9 @@ type Tx = Prisma.TransactionClient;
 type Actor = SessionUser | ExternalActor;
 const OPEN = OPEN_INVITATION_STATUSES as string[];
 /** Auto-invitations use these defaults (HR can still create a manual invitation with other values). */
-export const AUTO_INVITE_EXPIRES_DAYS = 7;
+/** Every assessment link (automatic, manual or re-sent) works for 24 hours from when it is issued. */
+export const LINK_TTL_HOURS = 24;
+const linkExpiry = () => new Date(Date.now() + LINK_TTL_HOURS * 3_600_000);
 /** A "Sending" claim older than this is considered abandoned (crashed process) and may be retried. */
 const CLAIM_STALE_MS = 5 * 60_000;
 /** Manual resend / retry cool-down after a confirmed delivery, so double clicks can't send twice. */
@@ -182,7 +185,7 @@ export async function deliverInvitation(actor: Actor, invitationId: string, toke
     invitationEmail({
       candidateName: c.name,
       jobTitle: inv.application.job.title,
-      assessmentName: inv.assessment.name,
+      assessmentName: candidateFacingName(inv.assessment.name),
       durationMin: inv.durationMin ?? inv.assessment.duration,
       questionCount: inv.assessment._count.questions + inv.assessment._count.challenges,
       expiresAt: `${stamp(inv.expiresAt)} IST`,
@@ -246,7 +249,7 @@ async function revokeInTx(tx: Tx, inv: { id: string; status: string }, reason: s
 }
 
 /** New invitation row: fresh token, only its hash (lookup) and a sealed copy (delivery retries) are stored. */
-async function insertInvitation(tx: Tx, data: { applicationId: string; assessmentId: string; expiresInDays: number; durationMin: number; createdById: string | null; auto: boolean }) {
+async function insertInvitation(tx: Tx, data: { applicationId: string; assessmentId: string; durationMin: number; createdById: string | null; auto: boolean }) {
   const token = newInviteToken();
   const inv = await tx.invitation.create({
     data: {
@@ -257,7 +260,7 @@ async function insertInvitation(tx: Tx, data: { applicationId: string; assessmen
       assessmentId: data.assessmentId,
       status: "Pending",
       deliveryStatus: "Not sent",
-      expiresAt: new Date(Date.now() + data.expiresInDays * 86_400_000),
+      expiresAt: linkExpiry(),
       durationMin: data.durationMin,
       createdById: data.createdById,
       auto: data.auto,
@@ -290,9 +293,9 @@ export async function createInvitation(user: SessionUser, input: InvitationCreat
         await revokeInTx(tx, open, "Replaced by a new invitation");
         await audit(tx, user, "Revoked assessment invitation", `${app.candidate.name} · ${asm.name} (replaced)`, { candidateId: app.candidateId, applicationId: app.id, ip });
       }
-      const inv = await insertInvitation(tx, { applicationId: app.id, assessmentId: asm.id, expiresInDays: input.expiresInDays, durationMin: input.durationMin ?? asm.duration, createdById: user.id, auto: false });
+      const inv = await insertInvitation(tx, { applicationId: app.id, assessmentId: asm.id, durationMin: input.durationMin ?? asm.duration, createdById: user.id, auto: false });
       await tx.stageEvent.create({ data: { applicationId: app.id, stage: "Assessment", note: `Assessment invitation created (${asm.name})`, actor: user.name } });
-      await audit(tx, user, "Created assessment invitation", `${app.candidate.name} · ${asm.name} · expires in ${input.expiresInDays} day(s)`, { candidateId: app.candidateId, applicationId: app.id, ip });
+      await audit(tx, user, "Created assessment invitation", `${app.candidate.name} · ${asm.name} · link valid ${LINK_TTL_HOURS} hours`, { candidateId: app.candidateId, applicationId: app.id, ip });
       return inv;
     });
   } catch (e) {
@@ -368,10 +371,10 @@ export async function autoInviteAfterScreening(user: SessionUser, applicationId:
       }
       const asm = picked ? await tx.assessment.findFirst({ where: { id: picked.id, jobId: app.jobId, status: "Active" }, select: { id: true, name: true, duration: true } }) : null;
       if (!asm) return { outcome: "Not invited" as const, reason: "No Active assessment is available for this job. Create one, then invite the candidate manually.", at, notify: true };
-      const inv = await insertInvitation(tx, { applicationId: app.id, assessmentId: asm.id, expiresInDays: AUTO_INVITE_EXPIRES_DAYS, durationMin: asm.duration, createdById: user.id, auto: true });
+      const inv = await insertInvitation(tx, { applicationId: app.id, assessmentId: asm.id, durationMin: asm.duration, createdById: user.id, auto: true });
       const how = picked!.generated ? `newly generated, pool ${picked!.poolSize}/${ASSESSMENT_POOL_SIZE}` : `picked at random from ${picked!.poolSize} in the pool`;
       await tx.stageEvent.create({ data: { applicationId: app.id, stage: "Assessment", note: `Assessment invitation created automatically (${asm.name} — ${how})`, actor: AUTO_ACTOR.label } });
-      await audit(tx, AUTO_ACTOR, "Created assessment invitation", `${app.candidate.name} · ${asm.name} (${how}) · automatic after screening ${app.match}% · expires in ${AUTO_INVITE_EXPIRES_DAYS} day(s)`, { candidateId: app.candidateId, applicationId: app.id, ip });
+      await audit(tx, AUTO_ACTOR, "Created assessment invitation", `${app.candidate.name} · ${asm.name} (${how}) · automatic after screening ${app.match}% · link valid ${LINK_TTL_HOURS} hours`, { candidateId: app.candidateId, applicationId: app.id, ip });
       created = { ...inv, assessmentId: asm.id };
       return null as (AutoInviteOutcome & { notify?: boolean }) | null;
     });
@@ -454,7 +457,7 @@ export async function resendInvitation(user: SessionUser, id: string, origin: st
   await transaction(async (tx) => {
     const inv = await openForDelivery(tx, id);
     if (inv.lastSentAt && Date.now() - inv.lastSentAt.getTime() < RESEND_COOLDOWN_MS) throw new ApiError(429, "The invitation email was sent less than a minute ago. Wait before resending.");
-    await tx.invitation.update({ where: { id }, data: { tokenHash: hashToken(token), tokenHint: tokenHint(token), tokenSealed: sealToken(token), status: "Pending", deliveryStatus: "Not sent", deliveryClaimedAt: null } });
+    await tx.invitation.update({ where: { id }, data: { tokenHash: hashToken(token), tokenHint: tokenHint(token), tokenSealed: sealToken(token), status: "Pending", deliveryStatus: "Not sent", deliveryClaimedAt: null, expiresAt: linkExpiry() } });
     await audit(tx, user, "Resent assessment invitation", `${inv.application.candidate.name} · ${inv.assessment.name} (new link issued, previous link disabled)`, { candidateId: inv.application.candidateId, applicationId: inv.applicationId, ip });
     if (inv.status !== "Pending") await audit(tx, user, "Assessment invitation status changed", `${inv.application.candidate.name} · ${inv.assessment.name}: ${inv.status} → Pending (new link)`, { candidateId: inv.application.candidateId, applicationId: inv.applicationId, ip });
   });
@@ -606,4 +609,74 @@ export async function resultDetail(invitationId: string) {
     codingEvaluator: i.result?.codingEvaluator ?? "heuristic",
     history: history.map((h) => ({ at: stamp(h.at), actor: h.actor, action: h.action, target: h.target })),
   };
+}
+
+/* ------------------------- resend invite / reset assessment ------------------------- */
+// REISSUE_LIMIT (shared with the client) lives in lib/validation/portal.ts.
+export type ReissueKind = "resend" | "reset";
+
+/**
+ * HR gives the candidate a NEW assessment (new questions + coding from the job's pool, preferring one
+ * they haven't had) with a new 24-hour link. Any open invitation is revoked first.
+ *  - resend: the candidate hasn't completed the current assessment (not opened, expired, email failed).
+ *  - reset:  the candidate completed it without passing; they retake with a different assessment.
+ * Refused once the candidate has passed, during an attempt, at Offer/Hired, or after REISSUE_LIMIT uses.
+ * A rejected application is moved back to the Assessment stage (recorded in its history).
+ */
+export async function reissueAssessment(user: SessionUser, applicationId: string, kind: ReissueKind, origin: string, ip?: string | null) {
+  const rl = await rateLimit(`invite:${user.id}`, 60, 600);
+  if (!rl.ok) throw new ApiError(429, "Too many invitations in a short time. Try again in a few minutes.");
+  const label = kind === "resend" ? "Resend invite" : "Reset assessment";
+
+  const check = (app: { stage: string; inviteResends: number; assessmentResets: number; invitations: { status: string }[]; results: { passed: boolean }[] }) => {
+    const used = kind === "resend" ? app.inviteResends : app.assessmentResets;
+    if (app.results[0]?.passed) throw new ApiError(409, "This candidate passed the assessment, so it can't be re-sent or reset.");
+    if (app.stage === "Offer" || app.stage === "Hired") throw new ApiError(409, `The application is at ${app.stage}.`);
+    if (used >= REISSUE_LIMIT) throw new ApiError(409, `${label} has already been used ${REISSUE_LIMIT} times for this candidate.`);
+    const latest = app.invitations[0];
+    if (latest?.status === "Started") throw new ApiError(409, "The candidate is taking the assessment right now.");
+    if (kind === "resend" && latest?.status === "Completed") throw new ApiError(409, "The candidate already completed the assessment. Use Reset assessment to let them retake it.");
+    if (kind === "reset" && latest?.status !== "Completed") throw new ApiError(409, "The candidate hasn't completed an assessment yet. Use Resend invite instead.");
+    return used;
+  };
+  const appSelect = {
+    id: true, stage: true, jobId: true, candidateId: true, inviteResends: true, assessmentResets: true,
+    candidate: { select: { name: true } },
+    invitations: { select: { id: true, status: true, assessmentId: true }, orderBy: { sentAt: "desc" } },
+    results: { select: { passed: true }, orderBy: { submittedAt: "desc" }, take: 1 },
+  } satisfies Prisma.ApplicationSelect;
+
+  const pre = await prisma.application.findUnique({ where: { id: applicationId }, select: appSelect });
+  if (!pre) throw new ApiError(404, "Application not found");
+  check(pre);
+  // Slow (may generate with AI) — outside the transaction. Prefer an assessment this candidate hasn't had.
+  const picked = await pickPoolAssessment(user, pre.jobId, ip, pre.invitations.map((i) => i.assessmentId));
+
+  const created = await transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM ${Prisma.raw(qualified("Application"))} WHERE "id" = ${applicationId} FOR UPDATE`;
+    const app = await tx.application.findUniqueOrThrow({ where: { id: applicationId }, select: appSelect });
+    const used = check(app); // re-check under the lock (double clicks, two HR users)
+    const asm = await tx.assessment.findFirst({ where: { id: picked.id, jobId: app.jobId, status: "Active" }, select: { id: true, name: true, duration: true } });
+    if (!asm) throw new ApiError(409, "No Active assessment is available for this job.");
+    for (const inv of app.invitations.filter((i) => OPEN.includes(i.status))) {
+      await lockInvitation(tx, inv.id);
+      await revokeInTx(tx, inv, `Replaced by ${label.toLowerCase()}`);
+    }
+    if (app.stage !== "Assessment") {
+      await tx.application.update({ where: { id: app.id }, data: { stage: "Assessment", status: "In Progress", rejectionReason: null } });
+      await tx.stageEvent.create({ data: { applicationId: app.id, stage: "Assessment", note: `Moved back to Assessment (${label.toLowerCase()})`, actor: user.name } });
+    }
+    const inv = await insertInvitation(tx, { applicationId: app.id, assessmentId: asm.id, durationMin: asm.duration, createdById: user.id, auto: false });
+    const n = used + 1;
+    await tx.application.update({ where: { id: app.id }, data: kind === "resend" ? { inviteResends: n } : { assessmentResets: n } });
+    const how = picked.generated ? "newly generated" : "from the job's pool";
+    await tx.stageEvent.create({ data: { applicationId: app.id, stage: "Assessment", note: `${label} (${n}/${REISSUE_LIMIT}): new assessment ${asm.name}, ${how}`, actor: user.name } });
+    await audit(tx, user, kind === "resend" ? "Resent assessment invite (new assessment)" : "Reset assessment (retake)", `${app.candidate.name} · ${asm.name} (${how}) · ${n}/${REISSUE_LIMIT} · link valid ${LINK_TTL_HOURS} hours`, { candidateId: app.candidateId, applicationId: app.id, ip });
+    return { ...inv, used: n, assessmentId: asm.id };
+  });
+
+  const link = inviteLink(origin, created.token);
+  const delivery = await deliverInvitation(user, created.id, created.token, origin, ip);
+  const inv = await prisma.invitation.findUniqueOrThrow({ where: { id: created.id }, select: invSelect });
+  return { invitation: toInvitation(inv), link, delivery, used: created.used, limit: REISSUE_LIMIT, note: picked.note };
 }

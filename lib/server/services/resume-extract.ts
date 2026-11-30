@@ -5,6 +5,7 @@ import { ExtractedResumeSchema, type ExtractedResume } from "@/lib/smart-resume/
 import { OpenAIError, openaiConfigured, openaiJson, type OpenAIInput } from "../ai/openai";
 import { ApiError } from "../errors";
 import { log } from "../logger";
+import { pdfText } from "../pdf-text";
 
 export const MAX_RESUME_BYTES = 5 * 1024 * 1024;
 
@@ -47,17 +48,40 @@ export const RESUME_JSON_SCHEMA = obj({
   flags: strArr,
 });
 
-const SYSTEM = `You extract structured data from a candidate's resume for a recruiting system.
-Only report what the document actually says. If a value is not in the resume, return an empty string (or 0 for experienceYears, or an empty array) — never guess or invent names, emails, phone numbers, employers, dates or skills.
-- experienceYears: total years of professional work, computed from the employment dates (overlapping roles counted once; internships only if no other experience). If dates are missing, use 0 and add a flag.
-- skills: technical and professional skills named anywhere in the resume, each as a short canonical name (e.g. "React", "Node.js", "PostgreSQL"), without duplicates.
-- workHistory: most recent first; duration as written (e.g. "Jan 2021 – Present"); highlights are the role's bullet points, lightly trimmed. A role's location only if it is written on that role's entry — never copy the candidate's own address into it.
-- linkedin / portfolio: full URLs if present.
-- confidence: for each listed field, 0–1 for how clearly the resume states it (0.1 when absent).
-- flags: short notes for HR about anything missing, ambiguous or unreadable (for example a scanned page, missing contact details or unclear dates).`;
+// Kept short on purpose (it is sent with every resume) and caps the free-text fields, which are most of
+// the output tokens. The JSON schema already carries the field names, so they aren't re-described here.
+const SYSTEM = `Extract the resume into the JSON schema. Use only what it states; never guess. Missing: "" / 0 / [].
+- experienceYears: total professional years from job dates (overlaps once; internships only if no other work). No dates: 0 + flag.
+- skills: short canonical names ("React", "Node.js"), no duplicates.
+- workHistory: newest first; duration as written ("Jan 2021 – Present"); location only if on that entry; highlights: max 3 per role, max 20 words each.
+- summary: max 40 words. projects: max 4, description max 25 words. education/certifications: as listed.
+- linkedin/portfolio: full URLs.
+- confidence: 0-1 per field for how clearly stated (0.1 if absent).
+- flags: max 3 short notes on missing/unclear info.`;
 
 /** The model doesn't know today's date; "Present" must be measured against the real one. */
-const prompt = () => `Today's date is ${new Date().toISOString().slice(0, 10)} (treat "Present"/"Current" as today). Extract this resume.`;
+const prompt = () => `Today: ${new Date().toISOString().slice(0, 10)} ("Present" = today).`;
+
+/** ~3k tokens. A resume's useful text is far shorter; anything beyond this is usually repeated footers or junk. */
+const MAX_TEXT_CHARS = 12_000;
+
+/** Collapse the whitespace that PDF/DOCX extraction leaves behind (each space and blank line is a token). */
+export function compactText(t: string): string {
+  return t
+    .replace(/\u0000/g, "")
+    .replace(/[ \t\f\v ]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, MAX_TEXT_CHARS);
+}
+
+/** True when extracted PDF text is real prose, not an empty or garbled layer (scans, unmapped fonts). */
+export function isUsableText(t: string): boolean {
+  const letters = (t.match(/\p{L}/gu) ?? []).length;
+  const words = t.split(/\s+/).filter((w) => /\p{L}{2,}/u.test(w)).length;
+  return letters >= 300 && words >= 60 && letters / Math.max(1, t.replace(/\s/g, "").length) >= 0.6;
+}
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 /** "Mar 2022", "03/2022", "2022", "Present" → months since year 0; null if unparseable. */
@@ -145,16 +169,22 @@ export async function extractResume(buf: Buffer, fileName: string): Promise<{ da
   if (buf.length > MAX_RESUME_BYTES) throw new ApiError(413, "File exceeds the 5 MB limit.");
   const kind = detectResumeKind(buf, fileName);
 
-  let docxText = "";
+  // Send plain text whenever we can read it: a PDF sent as a file is billed as its text PLUS an image of
+  // every page, which is several times the tokens. Only image-only or unreadable PDFs go as a file.
+  let resumeText = "";
   if (kind === "docx") {
     const { value } = await mammoth.extractRawText({ buffer: buf }).catch(() => {
       throw new ApiError(422, "The Word file couldn't be read. It may be corrupted or password-protected.");
     });
-    docxText = value.trim();
-    if (docxText.length < 30) throw new ApiError(422, "No readable text was found in the Word file.");
+    resumeText = compactText(value);
+    if (resumeText.length < 30) throw new ApiError(422, "No readable text was found in the Word file.");
+  } else {
+    const t = compactText(pdfText(buf));
+    if (isUsableText(t)) resumeText = t;
   }
+  const input = resumeText ? "text" : "pdf-file";
 
-  const { text, model, usage } = await callOpenAI(buf, kind, docxText);
+  const { text, model, usage } = await callOpenAI(buf, resumeText);
   let raw: Raw;
   try {
     raw = JSON.parse(text) as Raw;
@@ -172,7 +202,7 @@ export async function extractResume(buf: Buffer, fileName: string): Promise<{ da
   if (!data.fullName && !data.email && data.skills.length === 0) {
     throw new ApiError(422, "No resume details could be found in this document. It may be an image-only scan with unreadable text.");
   }
-  log.info("resume_extracted", { provider, kind, bytes: buf.length, model, usage });
+  log.info("resume_extracted", { provider, kind, input, chars: resumeText.length, bytes: buf.length, model, usage });
   return { data, model, provider };
 }
 
@@ -194,13 +224,13 @@ function normalizeRaw(r: Partial<Raw>): Raw {
   };
 }
 
-async function callOpenAI(buf: Buffer, kind: Kind, docxText: string) {
-  const content: OpenAIInput[] =
-    kind === "pdf"
-      ? [{ type: "input_file", filename: "resume.pdf", file_data: `data:application/pdf;base64,${buf.toString("base64")}` }, { type: "input_text", text: prompt() }]
-      : [{ type: "input_text", text: `${prompt()}\n\n<resume>\n${docxText}\n</resume>` }];
+/** `resumeText` set: text only (cheap). Empty: the PDF itself, for scans the text layer can't cover. */
+async function callOpenAI(buf: Buffer, resumeText: string) {
+  const content: OpenAIInput[] = resumeText
+    ? [{ type: "input_text", text: `${prompt()}\n<resume>\n${resumeText}\n</resume>` }]
+    : [{ type: "input_file", filename: "resume.pdf", file_data: `data:application/pdf;base64,${buf.toString("base64")}` }, { type: "input_text", text: prompt() }];
   try {
-    return await openaiJson({ system: SYSTEM, content, schema: RESUME_JSON_SCHEMA, schemaName: "resume", maxOutputTokens: 16_000 });
+    return await openaiJson({ system: SYSTEM, content, schema: RESUME_JSON_SCHEMA, schemaName: "resume", maxOutputTokens: 8_000 });
   } catch (e) {
     if (!(e instanceof OpenAIError)) throw e;
     log.error("openai_error", { kind: e.kind, status: e.status, message: e.message.slice(0, 300) });
