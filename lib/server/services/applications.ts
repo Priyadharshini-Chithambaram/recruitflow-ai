@@ -33,6 +33,13 @@ export async function listApplications(filter: { jobId?: string; candidateId?: s
  * a written reason is required, Hired is final, Offer/Hired only via their flows.
  * Uses a conditional update on the current stage so two concurrent moves can't both succeed.
  */
+/** Human wording for a stage in the activity feed. */
+const STAGE_LABEL: Record<string, string> = {
+  Applied: "Applied", Screening: "Screening round", Assessment: "Assessment round", Technical: "Technical round",
+  "HR Round": "HR round", Offer: "Offer", Hired: "Onboarding (hired)", Rejected: "Rejected",
+};
+const stageLabel = (s: string) => STAGE_LABEL[s] ?? s;
+
 export async function changeStage(user: SessionUser, id: string, to: Stage, reason: string, ip?: string | null) {
   return transaction(async (tx) => {
     const app = await tx.application.findUnique({ where: { id }, include: { candidate: { select: { name: true } } } });
@@ -50,7 +57,7 @@ export async function changeStage(user: SessionUser, id: string, to: Stage, reas
     });
     if (res.count === 0) throw new ApiError(409, "The application changed in the meantime — reload and try again.");
     await tx.stageEvent.create({ data: { applicationId: id, stage: to, note, actor: user.name } });
-    await audit(tx, user, to === "Rejected" ? "Rejected candidate" : "Moved candidate", `${app.candidate.name} · ${app.stage} → ${to}`, { candidateId: app.candidateId, applicationId: id, ip });
+    await audit(tx, user, to === "Rejected" ? "Rejected candidate" : `Moved to ${stageLabel(to)}`, `${app.candidate.name} · ${stageLabel(app.stage)} → ${stageLabel(to)}`, { candidateId: app.candidateId, applicationId: id, ip });
     return toApplication(await tx.application.findUniqueOrThrow({ where: { id }, include: { history: true } }));
   });
 }
@@ -91,7 +98,9 @@ export async function syncWorkflow(user: SessionUser, id: string, ev: WorkflowSy
     const res = await tx.application.updateMany({ where: { id, stage: app.stage, status: app.status }, data: data as Prisma.ApplicationUpdateManyMutationInput });
     if (res.count === 0) throw new ApiError(409, "The application changed in the meantime — reload and try again.");
     if (ev.history.length) await tx.stageEvent.createMany({ data: ev.history.map((h) => ({ applicationId: id, stage: h.stage, note: h.note, actor: h.actor })) });
-    await audit(tx, user, "Workflow update", `${app.candidate.name} · ${app.stage}${to && to !== app.stage ? ` → ${to}` : ""}${ev.history[0] ? ` (${ev.history[0].note.slice(0, 80)})` : ""}`, {
+    const note = ev.history.map((h) => h.note).find((n) => /scheduled with/i.test(n)) ?? ev.history[0]?.note ?? "";
+    const action = to && to !== app.stage ? (to === "Rejected" ? "Rejected candidate" : `Moved to ${stageLabel(to)}`) : /scheduled with/i.test(note) ? "Scheduled interview" : "Workflow update";
+    await audit(tx, user, action, `${app.candidate.name}${to && to !== app.stage ? ` · ${stageLabel(app.stage)} → ${stageLabel(to)}` : ""}${note ? ` (${note.slice(0, 100)})` : ""}`, {
       candidateId: app.candidateId,
       applicationId: id,
       ip,
@@ -146,7 +155,7 @@ export async function runScreening(user: SessionUser, id: string, ip?: string | 
         { applicationId: id, stage: to, note: to === "Assessment" ? "Moved to Assessment (screening passed)" : "Rejected at screening — HR can override from the profile", actor: "Resume screening" },
       ],
     });
-    await audit(tx, user, "Ran resume screening", `${c.name} · ${app.job.title} · ${result.score}% → ${to}`, { candidateId: c.id, applicationId: id, ip });
+    await audit(tx, user, to === "Assessment" ? "Eligible — moved to Assessment round" : "Not eligible — rejected at screening", `${c.name} · ${app.job.title} · ${result.score}% match (threshold ${result.threshold}%)`, { candidateId: c.id, applicationId: id, ip });
     await audit(tx, "System", "Assessment eligibility decision", `${c.name} · ${app.job.title}: ${result.decision === "Eligible" ? "eligible" : "not eligible"} (${result.score}% vs ${result.threshold}% threshold)`, { candidateId: c.id, applicationId: id, ip });
   });
   // Screening is committed; the automatic invitation is a separate step so an email/SMTP problem can

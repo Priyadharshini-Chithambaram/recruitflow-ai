@@ -1,5 +1,6 @@
 "use client";
 
+import { DEFAULT_DEPARTMENT, DEPARTMENT_NAMES } from "@/lib/departments";
 import { useState } from "react";
 import { toast } from "sonner";
 import {
@@ -43,7 +44,7 @@ import { DEMO_TODAY, recommendInterviewers } from "@/lib/mock/logic";
 import { interviewerWorkload } from "@/lib/mock/analytics";
 import type { Interviewer } from "@/lib/mock/types";
 
-const defaultDepartments = ["Engineering", "Design", "Product", "People", "Operations"];
+const defaultDepartments = DEPARTMENT_NAMES;
 
 const availableSkillCatalog = [
   "React",
@@ -115,11 +116,11 @@ const emptyForm: InterviewerFormData = {
   name: "",
   email: "",
   title: "Senior Engineer",
-  department: "Engineering",
+  department: DEFAULT_DEPARTMENT,
   experienceYears: 6,
   maxPerWeek: 5,
   skills: ["React", "TypeScript", "Node.js"],
-  domains: "Engineering",
+  domains: DEFAULT_DEPARTMENT,
   bio: "Technical interviewer focused on architecture, problem solving, and system design.",
   availability: defaultSlots,
 };

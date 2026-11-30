@@ -2,6 +2,7 @@ import "server-only";
 import type { Job as JobRow, Prisma } from "@prisma/client";
 import type { Job, StageCfg } from "@/lib/mock/types";
 import { jobPatchSchema, type JobInputDTO } from "@/lib/validation/job";
+import { countsError } from "@/lib/departments";
 import { prisma, transaction } from "../db";
 import { audit } from "../audit";
 import { ApiError } from "../errors";
@@ -29,11 +30,16 @@ export function toJob(r: JobRow): Job {
     skills: r.skills,
     optionalSkills: r.optionalSkills,
     assessmentCategories: r.assessmentCategories as Job["assessmentCategories"],
+    assessmentCounts: (r.assessmentCounts ?? {}) as Job["assessmentCounts"],
     workflow: r.workflow as unknown as StageCfg[],
   };
 }
 
-const toData = (i: Partial<JobInputDTO>) => ({ ...i, workflow: i.workflow as unknown as Prisma.InputJsonValue | undefined });
+const toData = (i: Partial<JobInputDTO>) => ({
+  ...i,
+  workflow: i.workflow as unknown as Prisma.InputJsonValue | undefined,
+  assessmentCounts: i.assessmentCounts as Prisma.InputJsonValue | undefined,
+});
 
 export async function listJobs() {
   const rows = await prisma.job.findMany({ orderBy: { createdAt: "desc" } });
@@ -48,7 +54,7 @@ export async function getJob(id: string) {
 
 export async function createJob(user: SessionUser, input: JobInputDTO, ip?: string | null) {
   return transaction(async (tx) => {
-    const r = await tx.job.create({ data: { ...input, workflow: input.workflow as unknown as Prisma.InputJsonValue, createdById: user.id } });
+    const r = await tx.job.create({ data: { ...toData(input), createdById: user.id } as Prisma.JobUncheckedCreateInput });
     await audit(tx, user, "Created job", `${r.title} (${r.status})`, { ip });
     return toJob(r);
   });
@@ -60,6 +66,10 @@ export async function updateJob(user: SessionUser, id: string, patch: Partial<Jo
     if (!cur) throw new ApiError(404, "Job not found");
     const merged = { minExp: patch.minExp ?? cur.minExp, maxExp: patch.maxExp ?? cur.maxExp };
     if (merged.maxExp < merged.minExp) throw new ApiError(400, "Max must be ≥ min experience");
+    if (patch.assessmentCounts && Object.keys(patch.assessmentCounts).length) {
+      const msg = countsError(patch.assessmentCounts, patch.department ?? cur.department);
+      if (msg) throw new ApiError(400, msg);
+    }
     const r = await tx.job.update({ where: { id }, data: toData(jobPatchSchema.parse(patch)) });
     await audit(tx, user, "Updated job", r.title, { ip });
     return toJob(r);
@@ -69,7 +79,8 @@ export async function updateJob(user: SessionUser, id: string, patch: Partial<Jo
 export async function setJobStatus(user: SessionUser, id: string, status: Job["status"], ip?: string | null) {
   return transaction(async (tx) => {
     const r = await tx.job.update({ where: { id }, data: { status } });
-    await audit(tx, user, status === "Active" ? "Activated job" : "Changed job status", `${r.title} → ${status}`, { ip });
+    const action = { Active: "Activated job", Closed: "Deactivated job", Archived: "Archived job", Draft: "Moved job to draft" }[status] ?? "Changed job status";
+    await audit(tx, user, action, `${r.title} → ${status}`, { ip });
     return toJob(r);
   });
 }
@@ -79,7 +90,7 @@ export async function duplicateJob(user: SessionUser, id: string, ip?: string | 
     const j = await tx.job.findUnique({ where: { id } });
     if (!j) throw new ApiError(404, "Job not found");
     const { id: _id, createdAt: _c, updatedAt: _u, createdById: _b, ...rest } = j;
-    const r = await tx.job.create({ data: { ...rest, workflow: j.workflow as Prisma.InputJsonValue, title: `${j.title} (Copy)`, status: "Draft", createdById: user.id } });
+    const r = await tx.job.create({ data: { ...rest, workflow: j.workflow as Prisma.InputJsonValue, assessmentCounts: j.assessmentCounts as Prisma.InputJsonValue, title: `${j.title} (Copy)`, status: "Draft", createdById: user.id } });
     await audit(tx, user, "Duplicated job", `${j.title} → ${r.id}`, { ip });
     return toJob(r);
   });

@@ -1,4 +1,5 @@
 import "server-only";
+import { ASSESSMENT_POOL_SIZE, pickPoolAssessment, type PoolPick } from "./assessments";
 import { Prisma } from "@prisma/client";
 import { SCREENING_THRESHOLD } from "@/lib/mock/logic";
 import type { AssessmentResult as ResultDTO, AutoInviteOutcome, Invitation as InvitationDTO } from "@/lib/mock/types";
@@ -331,6 +332,22 @@ export async function autoInviteAfterScreening(user: SessionUser, applicationId:
     return o;
   };
 
+  // Cheap pre-check before the (slow) assessment generation: only eligible, not-yet-invited candidates.
+  const pre = await prisma.application.findUnique({
+    where: { id: applicationId },
+    select: { stage: true, match: true, jobId: true, screening: true, candidate: { select: { id: true, name: true } }, _count: { select: { invitations: true } } },
+  });
+  if (!pre) throw new ApiError(404, "Application not found");
+  let picked: PoolPick | null = null;
+  const preEligible = (pre.screening as { decision?: string } | null)?.decision === "Eligible" && (pre.match ?? 0) >= SCREENING_THRESHOLD;
+  if (preEligible && pre.stage === "Assessment" && pre._count.invitations === 0) {
+    try {
+      picked = await pickPoolAssessment(user, pre.jobId, ip);
+    } catch (e) {
+      return notInvited(e instanceof ApiError ? e.message : "No assessment could be prepared for this job.", pre.candidate);
+    }
+  }
+
   let created: { id: string; token: string; assessmentId: string } | null = null;
   let early: (AutoInviteOutcome & { notify?: boolean }) | null = null;
   try {
@@ -349,21 +366,12 @@ export async function autoInviteAfterScreening(user: SessionUser, applicationId:
         // Idempotency: a repeated screening / retry never creates a second invitation.
         return { outcome: "Not invited", reason: `An invitation already exists (${app.invitations[0].status}); no new one was created.`, invitationId: app.invitations[0].id, at } satisfies AutoInviteOutcome;
       }
-      const active = await tx.assessment.findMany({
-        where: { jobId: app.jobId, status: "Active", OR: [{ questions: { some: {} } }, { challenges: { some: {} } }] },
-        select: { id: true, name: true, duration: true },
-      });
-      if (active.length !== 1) {
-        const reason =
-          active.length === 0
-            ? "No Active assessment with questions exists for this job. Activate one, then invite the candidate manually."
-            : `This job has ${active.length} Active assessments, so the system can't pick one. Choose an assessment and invite the candidate manually.`;
-        return { outcome: "Not invited" as const, reason, at, notify: true };
-      }
-      const asm = active[0];
+      const asm = picked ? await tx.assessment.findFirst({ where: { id: picked.id, jobId: app.jobId, status: "Active" }, select: { id: true, name: true, duration: true } }) : null;
+      if (!asm) return { outcome: "Not invited" as const, reason: "No Active assessment is available for this job. Create one, then invite the candidate manually.", at, notify: true };
       const inv = await insertInvitation(tx, { applicationId: app.id, assessmentId: asm.id, expiresInDays: AUTO_INVITE_EXPIRES_DAYS, durationMin: asm.duration, createdById: user.id, auto: true });
-      await tx.stageEvent.create({ data: { applicationId: app.id, stage: "Assessment", note: `Assessment invitation created automatically (${asm.name})`, actor: AUTO_ACTOR.label } });
-      await audit(tx, AUTO_ACTOR, "Created assessment invitation", `${app.candidate.name} · ${asm.name} · automatic after screening ${app.match}% · expires in ${AUTO_INVITE_EXPIRES_DAYS} day(s)`, { candidateId: app.candidateId, applicationId: app.id, ip });
+      const how = picked!.generated ? `newly generated, pool ${picked!.poolSize}/${ASSESSMENT_POOL_SIZE}` : `picked at random from ${picked!.poolSize} in the pool`;
+      await tx.stageEvent.create({ data: { applicationId: app.id, stage: "Assessment", note: `Assessment invitation created automatically (${asm.name} — ${how})`, actor: AUTO_ACTOR.label } });
+      await audit(tx, AUTO_ACTOR, "Created assessment invitation", `${app.candidate.name} · ${asm.name} (${how}) · automatic after screening ${app.match}% · expires in ${AUTO_INVITE_EXPIRES_DAYS} day(s)`, { candidateId: app.candidateId, applicationId: app.id, ip });
       created = { ...inv, assessmentId: asm.id };
       return null as (AutoInviteOutcome & { notify?: boolean }) | null;
     });

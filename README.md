@@ -52,14 +52,14 @@ TalentFlow is moving from browser mock data to PostgreSQL one module at a time. 
 
 ```bash
 pnpm install                  # also runs `prisma generate`
-cp .env.example .env          # fill in DATABASE_URL, DIRECT_URL, AUTH_SECRET, SEED_DEFAULT_PASSWORD
+cp .env.example .env          # fill in DATABASE_URL, DIRECT_URL, AUTH_SECRET, SEED_ADMIN_EMAIL, SEED_ADMIN_PASSWORD
 cp .env .env.local            # Next.js reads .env.local
 pnpm db:migrate               # apply migrations (prisma migrate deploy)
-pnpm db:seed                  # dev/staging only: sample data + staff accounts
+pnpm db:seed                  # WIPES the schema, then creates the admin account + coding-challenge library (no sample data)
 pnpm dev
 ```
 
-Sign in with a seeded staff email (for example `anjali@talentflow.demo` for HR or `ravi@talentflow.demo` for an interviewer) and the `SEED_DEFAULT_PASSWORD` value.
+Sign in with `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`. The admin account opens the HR portal; jobs, candidates and assessments start empty.
 
 ### Tests
 

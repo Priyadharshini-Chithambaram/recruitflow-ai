@@ -14,7 +14,20 @@ export const SKILL_CATALOG = [
   "SQL", "Jira", "Tableau", "Requirements Analysis", "Stakeholder Management",
 ];
 
-export function SkillPicker({ value, onChange, exclude = [], placeholder = "Add a skill" }: { value: string[]; onChange: (v: string[]) => void; exclude?: string[]; placeholder?: string }) {
+export function SkillPicker({
+  value,
+  onChange,
+  exclude = [],
+  placeholder = "Add a skill",
+  suggestions: pool = SKILL_CATALOG,
+}: {
+  value: string[];
+  onChange: (v: string[]) => void;
+  exclude?: string[];
+  placeholder?: string;
+  /** suggested skills, e.g. for the selected department */
+  suggestions?: string[];
+}) {
   const [text, setText] = useState("");
   const add = (s: string) => {
     const v = s.trim();
@@ -22,7 +35,7 @@ export function SkillPicker({ value, onChange, exclude = [], placeholder = "Add 
     onChange([...value, v]);
     setText("");
   };
-  const suggestions = SKILL_CATALOG.filter((s) => !value.includes(s) && !exclude.includes(s) && (!text || s.toLowerCase().includes(text.toLowerCase()))).slice(0, 10);
+  const suggestions = pool.filter((s) => !value.includes(s) && !exclude.includes(s) && (!text || s.toLowerCase().includes(text.toLowerCase()))).slice(0, 12);
   return (
     <div className="space-y-2">
       <div className="flex min-h-9 flex-wrap gap-1.5 rounded-lg border bg-card p-1.5">

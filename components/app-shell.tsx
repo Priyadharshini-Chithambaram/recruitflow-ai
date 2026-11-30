@@ -27,12 +27,9 @@ import {
   Settings,
   Sparkles,
   Trophy,
-  Upload,
   User,
-  UserPlus,
   Users,
   UserCheck,
-  Workflow,
   Handshake,
   PanelLeftClose,
   PanelLeft,
@@ -56,7 +53,7 @@ import {
 import { cn } from "@/lib/utils";
 import { logout as authLogout, type Role } from "@/lib/auth";
 import { useSession as useAuthSession } from "next-auth/react";
-import { hydrateRemote, isRemoteReady, resetDemoData, useDb } from "@/lib/mock/store";
+import { hydrateRemote, isRemoteReady, resetDemoData, useDb, setActorName } from "@/lib/mock/store";
 import type { User as UserT } from "@/lib/mock/types";
 import { SessionContext } from "@/components/session";
 
@@ -71,9 +68,6 @@ const nav: Record<Role, Group[]> = {
       items: [
         { label: "Jobs", slug: "jobs", icon: Briefcase },
         { label: "Candidates", slug: "candidates", icon: Users },
-        { label: "Add Candidate", slug: "candidates/create", icon: UserPlus },
-        { label: "Bulk Resume Upload", slug: "candidates/upload", icon: Upload },
-        { label: "Recruitment Pipeline", slug: "pipeline", icon: Workflow },
         { label: "Resume Screening", slug: "screening", icon: FileSearch },
       ],
     },
@@ -309,6 +303,7 @@ export function AppShell({ role, children }: { role: Role; children: ReactNode }
   const user: UserT | null = useMemo(() => {
     const u = authSession?.user;
     if (!u?.id) return null;
+    setActorName(u.name);
     return { id: u.id, name: u.name ?? "", email: u.email ?? "", title: u.title ?? "", role: (u.role === "interviewer" ? "interviewer" : "hr") as Role, interviewerId: u.interviewerId };
   }, [authSession]);
   const roleOk = !!user && (user.role === role || authSession?.user.role === "admin");
@@ -419,7 +414,6 @@ export function AppShell({ role, children }: { role: Role; children: ReactNode }
             </button>
             <GlobalSearch role={role} user={user} />
             <div className="ml-auto flex items-center gap-2">
-              <span className="hidden rounded-full border border-warning/40 bg-warning/10 px-2.5 py-0.5 text-[11px] font-medium text-foreground lg:inline">Demo mode · mock data</span>
               <Link href={`${base}/notifications`} className="relative grid size-9 place-items-center rounded-lg hover:bg-muted" aria-label={`Notifications (${unread} unread)`}>
                 <Bell className="size-4" />
                 {unread > 0 && (

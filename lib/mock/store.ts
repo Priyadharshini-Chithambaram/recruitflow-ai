@@ -314,7 +314,12 @@ const nextId = (d: DbState, key: string, prefix: string) => {
   return `${prefix}${n}`;
 };
 
-const HR_NAME = "Anjali Rao";
+// Name recorded as the actor of HR actions taken in this tab; set from the signed-in user by AppShell.
+let HR_NAME = "HR";
+export const setActorName = (name: string | null | undefined) => {
+  HR_NAME = name?.trim() || "HR";
+};
+export const actorName = () => HR_NAME;
 
 function notify(d: DbState, n: Omit<AppNotification, "id" | "at" | "read">) {
   d.notifications.unshift({ ...n, id: nextId(d, "N", "N-"), at: nowStamp(), read: false });
@@ -602,6 +607,7 @@ export interface AssessmentInput {
   jobId: string;
   categories: AssessmentCategory[];
   questionCount: number;
+  counts?: Partial<Record<AssessmentCategory, number>>;
   duration: number;
   passScore: number;
   status: Assessment["status"];

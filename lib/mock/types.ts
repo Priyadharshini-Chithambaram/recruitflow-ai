@@ -58,6 +58,8 @@ export interface Job {
   skills: string[];
   optionalSkills: string[];
   assessmentCategories: AssessmentCategory[];
+  /** custom question count per category (Coding = number of coding challenges) */
+  assessmentCounts?: Partial<Record<AssessmentCategory, number>>;
   workflow: StageCfg[];
 }
 
@@ -227,6 +229,8 @@ export interface Assessment {
   jobId: string;
   categories: AssessmentCategory[];
   questionCount: number;
+  /** requested count per category */
+  counts?: Partial<Record<AssessmentCategory, number>>;
   duration: number;
   passScore: number;
   questionIds: string[];

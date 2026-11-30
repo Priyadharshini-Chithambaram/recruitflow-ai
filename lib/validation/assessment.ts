@@ -1,6 +1,6 @@
 // Shared (client + server) validation for the question bank, coding challenges and assessments.
 import { z } from "zod";
-import { CATEGORIES } from "./job";
+import { CATEGORIES, countsSchema } from "./job";
 
 export const DIFFICULTIES = ["Easy", "Medium", "Hard"] as const;
 export const QUESTION_CATEGORIES = ["Aptitude", "Reasoning", "Technical", "HR", "Design"] as const;
@@ -54,7 +54,9 @@ const assessmentBase = z.object({
     .min(1)
     .refine((c) => c.some((x) => x !== "Coding"), "Select at least one objective category")
     .refine((c) => new Set(c).size === c.length, "Duplicate category"),
-  questionCount: z.number().int().min(10, "Between 10 and 60 questions").max(60, "Between 10 and 60 questions"),
+  questionCount: z.number().int().min(1, "Between 1 and 65 questions").max(65, "Between 1 and 65 questions"),
+  /** custom count per category; when omitted the job's counts (or an automatic split) are used */
+  counts: countsSchema.optional(),
   duration: z.number().int().min(10, "10–180 minutes").max(180, "10–180 minutes"),
   passScore: z.number().int().min(1).max(100),
 });
@@ -64,7 +66,7 @@ export type AssessmentCreateDTO = z.infer<typeof assessmentCreateSchema>;
 
 /** Name, duration and pass mark can change any time. Job, categories or count regenerate (Draft only). */
 // The count may be below 10 when the question bank had fewer matching questions or HR removed some.
-export const assessmentUpdateSchema = assessmentBase.extend({ questionCount: z.number().int().min(1).max(60), mode: z.enum(GENERATION_MODES).optional(), regenerate: z.boolean().default(false) });
+export const assessmentUpdateSchema = assessmentBase.extend({ questionCount: z.number().int().min(1).max(65), mode: z.enum(GENERATION_MODES).optional(), regenerate: z.boolean().default(false) });
 export type AssessmentUpdateDTO = z.infer<typeof assessmentUpdateSchema>;
 
 export const assessmentStatusSchema = z.object({

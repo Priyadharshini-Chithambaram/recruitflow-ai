@@ -22,8 +22,6 @@ export function reached(app: Application, stage: Stage) {
 
 export const funnel = (apps: Application[]) => pipelineStages.map((s) => ({ stage: s, count: apps.filter((a) => reached(a, s)).length }));
 
-export const byStage = (apps: Application[]) =>
-  ([...pipelineStages, "Rejected"] as Stage[]).map((s) => ({ stage: s, count: apps.filter((a) => a.stage === s).length }));
 
 export function weekly(apps: Application[], from: string, to: string) {
   const weeks: { week: string; start: string; applications: number; eligible: number }[] = [];

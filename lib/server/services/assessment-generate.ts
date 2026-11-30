@@ -10,6 +10,7 @@ import { GeminiError, geminiConfigured, geminiJson } from "../ai/gemini";
 import { ApiError } from "../errors";
 import { log } from "../logger";
 import { aiProvider, type AiProvider } from "./resume-extract";
+import { department } from "@/lib/departments";
 
 export type JobBrief = { id: string; title: string; department: string; minExp: number; maxExp: number; summary: string; skills: string[]; optionalSkills: string[] };
 export type ObjectiveCategory = Exclude<AssessmentCategory, "Coding">;
@@ -44,17 +45,20 @@ Every question must have exactly four options and exactly one correct option; "a
 - Aptitude: quantitative problems (percentages, ratios, averages, time and work, speed and distance, profit and loss, probability) with one exact numeric answer. skill = "Quantitative Aptitude".
 - Reasoning: logical reasoning (number and letter series, syllogisms, coding-decoding, blood relations, direction sense, seating arrangements). skill = "Logical Reasoning".
 - Technical: practical knowledge a person in this role uses at work, spread across the listed required skills first, then the optional skills. skill = the exact skill name from the lists.
+  For a NON-technical role (HR, sales, finance, marketing, operations, support, legal, administration, design, product, business analysis) the "Technical" category means professional/domain knowledge of that function (e.g. HR policies and labour law, sales techniques, accounting and GST rules) — never programming or software-engineering questions.
 - Difficulty mix per category: about 30% Easy, 50% Medium, 20% Hard, matched to the role's experience range.
 - Never repeat a question or ask the same thing twice in different words.
 - Never include personal data, real company secrets or offensive content.`;
 
 function promptFor(job: JobBrief, alloc: Partial<Record<ObjectiveCategory, number>>) {
   const counts = (Object.entries(alloc) as [ObjectiveCategory, number][]).filter(([, n]) => n > 0).map(([c, n]) => `- ${c}: ${n}`).join("\n");
+  const dept = department(job.department);
   return `Write the questions for this job.
 
 <job>
 Title: ${job.title}
 Department: ${job.department}
+Role type: ${dept.technical ? "technical" : `non-technical — "Technical" questions must test ${dept.domainLabel}, not programming`}
 Experience: ${job.minExp}–${job.maxExp} years
 Required skills: ${job.skills.join(", ") || "(none listed)"}
 Optional skills: ${job.optionalSkills.join(", ") || "(none listed)"}

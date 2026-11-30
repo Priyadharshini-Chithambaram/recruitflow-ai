@@ -53,9 +53,8 @@ import { Field, FilterSelect, PageHeader, Panel } from "@/components/ui-kit";
 import { candidateService, jobService, jobTitle } from "@/lib/mock/services";
 import type { Candidate, Job } from "@/lib/mock/data";
 import { smartResumeService, toDuplicateRecord, screenNewApplication } from "@/lib/smart-resume/service";
-import { DuplicateCandidateError, candidateActions } from "@/lib/mock/store";
+import { DuplicateCandidateError, actorName, candidateActions } from "@/lib/mock/store";
 import { errorMessage } from "@/lib/api-client";
-import { mockResumePresets } from "@/lib/smart-resume/mock-resumes";
 import type {
   AuditCorrection,
   Certification,
@@ -223,6 +222,10 @@ export default function AddCandidatePage() {
       setExtractionStageLabel("Extracting identity, work history, skills, and education...");
 
       const parseResponse = await smartResumeService.parseResume(targetFile, presetId, simulateFailure);
+      if (parseResponse.duplicate) {
+        // stopped by the pre-AI duplicate check (email / mobile / identical file in the resume text)
+        setDuplicateCandidate(parseResponse.duplicate);
+      }
 
       if (!parseResponse.success || !parseResponse.data) {
         throw new Error(
@@ -277,7 +280,7 @@ export default function AddCandidatePage() {
       fieldLabel,
       originalValue: originalVal || "—",
       correctedValue: correctedVal,
-      correctedBy: "Anjali Rao (HR)",
+      correctedBy: `${actorName()} (HR)`,
       correctedAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
 
@@ -1350,7 +1353,7 @@ export default function AddCandidatePage() {
                     <Button
                       type="button"
                       size="lg"
-                      className="gap-2 bg-gradient-to-r from-primary to-ai text-primary-foreground shadow-md hover:opacity-95"
+                      className="gap-2 bg-ai text-primary-foreground shadow-md hover:opacity-90"
                       onClick={() => triggerExtraction()}
                     >
                       <Sparkles className="size-4" /> Extract Candidate Details
@@ -1406,69 +1409,6 @@ export default function AddCandidatePage() {
 
           </Panel>
 
-          {/* Quick-test Preset Resumes (For fast evaluator testing) */}
-          <div className="rounded-xl border border-dashed border-border/80 bg-muted/20 p-4">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5 uppercase tracking-wider">
-                <FileSearch className="size-3.5 text-primary" /> Or evaluate with verified sample resumes:
-              </span>
-              <span className="text-[11px] text-muted-foreground">Click any preset to load instantly</span>
-            </div>
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {mockResumePresets.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => {
-                    handleFileSelect({ name: preset.fileName, size: 2100000, type: "application/pdf" });
-                    triggerExtraction(
-                      { name: preset.fileName, size: 2100000, type: "application/pdf" },
-                      preset.id
-                    );
-                  }}
-                  className="flex flex-col items-start rounded-lg border bg-card p-3 text-left transition hover:border-primary/50 hover:bg-primary/5 group"
-                >
-                  <div className="flex items-center justify-between w-full">
-                    <span className="text-xs font-semibold text-foreground group-hover:text-primary transition">
-                      {preset.name}
-                    </span>
-                    <Badge variant="outline" className="text-[10px] font-mono py-0">
-                      {preset.targetRole}
-                    </Badge>
-                  </div>
-                  <p className="mt-1 text-[11px] text-muted-foreground line-clamp-2">
-                    {preset.description}
-                  </p>
-                </button>
-              ))}
-
-              {/* Simulate Parse Failure Button */}
-              <button
-                type="button"
-                onClick={() => {
-                  handleFileSelect({ name: "Corrupted_Scan_Document.pdf", size: 1200000, type: "application/pdf" });
-                  triggerExtraction(
-                    { name: "Corrupted_Scan_Document.pdf", size: 1200000, type: "application/pdf" },
-                    undefined,
-                    true
-                  );
-                }}
-                className="flex flex-col items-start rounded-lg border border-destructive/20 bg-destructive/5 p-3 text-left transition hover:border-destructive/40 group"
-              >
-                <div className="flex items-center justify-between w-full">
-                  <span className="text-xs font-semibold text-destructive flex items-center gap-1">
-                    <FileWarning className="size-3.5" /> Simulate Parse Failure
-                  </span>
-                  <Badge variant="destructive" className="text-[10px] py-0">
-                    Test Error
-                  </Badge>
-                </div>
-                <p className="mt-1 text-[11px] text-muted-foreground">
-                  Simulates password-protected or image-only scanned file error handling.
-                </p>
-              </button>
-            </div>
-          </div>
         </div>
       )}
 
@@ -1974,7 +1914,7 @@ export default function AddCandidatePage() {
                 type="button"
                 size="lg"
                 disabled={saving}
-                className="gap-2 bg-gradient-to-r from-primary to-ai text-primary-foreground shadow-md"
+                className="gap-2 bg-ai text-primary-foreground shadow-md hover:opacity-90"
                 onClick={() => handleSaveReviewedCandidate(false)}
               >
                 {saving ? (

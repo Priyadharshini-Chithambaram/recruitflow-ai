@@ -4,11 +4,12 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowUpRight, Briefcase, CalendarClock, CheckCircle2, ClipboardCheck, FileClock, Sparkles, Users, XCircle } from "lucide-react";
-import { FilterSelect, Initials, Panel, PageHeader, StatCard, StatusBadge } from "@/components/ui-kit";
+import { FilterSelect, Initials, Panel, PageHeader, StatCard } from "@/components/ui-kit";
 import { useSession } from "@/components/session";
 import { useDb, sel } from "@/lib/mock/store";
+import { useActivity } from "@/lib/use-activity";
 import { DEMO_TODAY, relTime } from "@/lib/mock/logic";
-import { assessmentStats, byStage, filterApps, funnel, interviewStats, interviewerWorkload, outcomes, rangeStart, weekly } from "@/lib/mock/analytics";
+import { assessmentStats, filterApps, funnel, interviewStats, outcomes, rangeStart, weekly } from "@/lib/mock/analytics";
 
 const tip = { contentStyle: { background: "var(--color-card)", border: "1px solid var(--color-border)", borderRadius: "0.75rem", fontSize: "12px" } };
 
@@ -27,13 +28,11 @@ export default function Dashboard() {
   const out = outcomes(apps);
   const trend = weekly(apps, f.from, f.to);
   const fun = funnel(apps);
-  const stages = byStage(apps);
-  const workload = interviewerWorkload(db);
 
   const toScreen = db.applications.filter((a) => a.stage === "Applied").length;
   const toInvite = db.applications.filter((a) => a.stage === "Assessment" && !db.invitations.some((i) => i.applicationId === a.id && ["Pending", "Sent", "Started"].includes(i.status))).length;
   const toSchedule = db.applications.filter((a) => a.stage === "Technical" && !db.interviews.some((i) => i.applicationId === a.id && i.status !== "Cancelled")).length;
-  const activity = db.activity.filter((a) => job === "all" || !a.applicationId || apps.some((x) => x.id === a.applicationId)).slice(0, 7);
+  const { items: activity, loading: activityLoading } = useActivity(5);
 
   const stats = [
     { label: "Total candidates", value: candIds.size, icon: Users, hint: `${apps.length} applications in range` },
@@ -50,7 +49,7 @@ export default function Dashboard() {
     <>
       <PageHeader
         title={`Welcome back, ${user.name.split(" ")[0]}`}
-        description={`Hiring pipeline as of ${DEMO_TODAY} (demo date). All figures are computed from the shared mock dataset.`}
+        description={`Hiring pipeline as of ${DEMO_TODAY}.`}
         actions={
           <>
             <FilterSelect value={job} onChange={setJob} options={[{ value: "all", label: "All jobs" }, ...db.jobs.map((j) => ({ value: j.id, label: j.title }))]} className="w-48" />
@@ -123,6 +122,7 @@ export default function Dashboard() {
         </Panel>
 
         <Panel title="Hiring funnel (reached stage)">
+          {apps.length ? (
           <div className="h-72">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={fun} layout="vertical" margin={{ left: 10, right: 20, top: 10, bottom: 0 }}>
@@ -133,19 +133,11 @@ export default function Dashboard() {
               </BarChart>
             </ResponsiveContainer>
           </div>
+          ) : (
+            <p className="py-20 text-center text-sm text-muted-foreground">No candidates have applied yet.</p>
+          )}
         </Panel>
       </div>
-
-      <Panel title="Candidates by current stage" className="mt-6">
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
-          {stages.map((s) => (
-            <Link key={s.stage} href="/hr/pipeline" className="rounded-lg border bg-muted/30 p-3 transition hover:border-primary/40">
-              <p className="text-[11px] text-muted-foreground">{s.stage}</p>
-              <p className="mt-1 font-mono text-xl font-semibold">{s.count}</p>
-            </Link>
-          ))}
-        </div>
-      </Panel>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-3">
         <Panel title="Recent activity" className="lg:col-span-2" action={<Link href="/hr/audit" className="text-xs text-primary hover:underline">View all</Link>}>
@@ -169,7 +161,7 @@ export default function Dashboard() {
               ))}
             </ul>
           ) : (
-            <p className="text-sm text-muted-foreground">No activity yet.</p>
+            <p className="text-sm text-muted-foreground">{activityLoading ? "Loading activity…" : "No activity yet."}</p>
           )}
         </Panel>
 
@@ -198,53 +190,6 @@ export default function Dashboard() {
         </Panel>
       </div>
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
-        <Panel title="Recent final decisions" action={<Link href="/hr/decisions" className="text-xs text-primary hover:underline">Decisions</Link>}>
-          <ul className="divide-y text-sm">
-            {allForJob
-              .filter((a) => a.decision)
-              .sort((a, b) => (b.decision?.at ?? "").localeCompare(a.decision?.at ?? ""))
-              .slice(0, 5)
-              .map((a) => (
-                <li key={a.id} className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0">
-                  <div>
-                    <Link href={`/hr/candidates/${a.candidateId}`} className="font-medium hover:text-primary">
-                      {sel.candidateName(db, a.candidateId)}
-                    </Link>
-                    <p className="text-xs text-muted-foreground">
-                      {sel.jobTitle(db, a.jobId)} · {a.decision?.at.slice(0, 10)}
-                    </p>
-                  </div>
-                  <StatusBadge value={a.decision?.outcome ?? ""} />
-                </li>
-              ))}
-            {!allForJob.some((a) => a.decision) && <li className="py-2 text-muted-foreground">No decisions recorded yet.</li>}
-          </ul>
-        </Panel>
-
-        <Panel title="Interviewer workload (upcoming vs weekly capacity)">
-          <ul className="divide-y text-sm">
-            {workload.map((p) => (
-              <li key={p.id} className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0">
-                <div>
-                  <p className="font-medium">{p.name}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {p.title} · {p.pending} feedback due
-                  </p>
-                </div>
-                <div className="flex items-center gap-3">
-                  <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted">
-                    <div className="h-full rounded-full bg-ai" style={{ width: `${Math.min(100, (p.upcoming / p.max) * 100)}%` }} />
-                  </div>
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {p.upcoming}/{p.max}
-                  </span>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </Panel>
-      </div>
     </>
   );
 }
