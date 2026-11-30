@@ -616,7 +616,7 @@ export interface AssessmentInput {
 export type GenerationMode = "ai" | "bank";
 type AssessmentSaved = { assessment: Assessment; notes: string[]; regenerated?: boolean };
 
-export type InviteOptions = { expiresInDays: number; durationMin?: number; replace?: boolean };
+export type InviteOptions = { durationMin?: number; replace?: boolean };
 export type InviteDelivery = { sent: true; attempts: number } | { sent: false; error: string; attempts: number; skipped?: boolean };
 export type InviteResult = { invitation: Invitation; link: string; delivery: InviteDelivery };
 
@@ -684,6 +684,19 @@ export const assessmentActions = {
   async invite(applicationId: string, assessmentId: string, opts: InviteOptions): Promise<ActionResult<InviteResult>> {
     try {
       const r = await api<InviteResult>("/api/invitations", { body: { applicationId, assessmentId, ...opts } });
+      await Promise.all([refreshAssessments(), refreshCandidates()]);
+      return { ok: true, value: r };
+    } catch (e) {
+      return { ok: false, error: errorMessage(e) };
+    }
+  },
+  /**
+   * "Resend invite" / "Reset assessment": a new assessment (new questions + coding) with a new link.
+   * Max 2 of each per application; the server enforces every rule.
+   */
+  async reissue(applicationId: string, kind: "resend" | "reset"): Promise<ActionResult<InviteResult & { used: number; limit: number; note?: string }>> {
+    try {
+      const r = await api<InviteResult & { used: number; limit: number; note?: string }>(`/api/applications/${applicationId}/reissue`, { body: { kind } });
       await Promise.all([refreshAssessments(), refreshCandidates()]);
       return { ok: true, value: r };
     } catch (e) {

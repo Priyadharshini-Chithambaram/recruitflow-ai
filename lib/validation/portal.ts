@@ -9,11 +9,19 @@ export const OPEN_INVITATION_STATUSES: InvitationStatus[] = ["Pending", "Sent", 
 export const ATTEMPT_STATUSES = ["Not Started", "In Progress", "Submitted", "Auto Submitted", "Expired"] as const;
 export type AttemptStatus = (typeof ATTEMPT_STATUSES)[number];
 
+/** HR can use "Resend invite" and "Reset assessment" this many times each per application. */
+export const REISSUE_LIMIT = 2;
+
 /** Seconds after the deadline during which an in-flight autosave or submit is still accepted (network latency). */
 export const DEADLINE_GRACE_SEC = 15;
 
 /** Opaque invitation token as it appears in the link. Format check only — authority comes from the hash lookup. */
 export const inviteTokenSchema = z.string().min(8).max(128).regex(/^[A-Za-z0-9_-]+$/);
+
+/** What the candidate types on the portal's first screen (email only); checked against the invited candidate's record. */
+export const candidateIdentitySchema = z.object({
+  email: z.string({ required_error: "Enter your email address.", invalid_type_error: "Enter your email address." }).trim().min(3, "Enter your email address.").max(254),
+});
 
 const id = z.string().trim().min(1).max(64);
 
@@ -21,8 +29,6 @@ export const invitationCreateSchema = z
   .object({
     applicationId: id,
     assessmentId: id,
-    /** link validity in days from now */
-    expiresInDays: z.number().int().min(1).max(30).default(7),
     /** attempt length; defaults to the assessment's duration */
     durationMin: z.number().int().min(10).max(180).optional(),
     /** revoke the current open invitation for this application + assessment and create a new one */

@@ -118,6 +118,8 @@ export interface Candidate {
   addedAt: string;
   verifiedByHr: boolean;
   resume: ResumeInfo;
+  /** When the candidate captured their photo in the assessment portal (absent: no photo). */
+  photoCapturedAt?: string;
   notes: CandidateNote[];
   linkedin?: string;
   /**
@@ -186,6 +188,9 @@ export interface Application {
   rejectionReason?: string;
   /** outcome of the automatic assessment invitation after screening (why an eligible candidate wasn't invited) */
   autoInvite?: AutoInviteOutcome;
+  /** times HR used "Resend invite" / "Reset assessment" (each max REISSUE_LIMIT) */
+  inviteResends?: number;
+  assessmentResets?: number;
   history: StageEvent[];
   hrEvaluation?: HrEvaluation;
   decision?: FinalDecision;
@@ -220,7 +225,15 @@ export interface Challenge {
   starter: string;
   /** Keywords the simulated evaluator looks for. No code is ever executed. */
   signals: string[];
-  tests: { input: string; expected: string }[];
+  tests: { input: string; expected: string; hidden?: boolean }[];
+  /** "generated" = written by AI for one job; "library" = legacy shared challenge (kept only for old results). */
+  source?: "generated" | "library";
+  /** Job a generated challenge belongs to. */
+  jobId?: string;
+  /** Reference solution, shown to HR in the assessment preview only (never sent to candidates). */
+  solution?: string;
+  /** Function the candidate implements. Set = the code is executed against the tests (sandboxed JavaScript). */
+  entry?: string;
 }
 
 export interface Assessment {

@@ -7,7 +7,8 @@ import { ApiError } from "../errors";
 import { log } from "../logger";
 import { rateLimit } from "../rate-limit";
 import type { SessionUser } from "../session";
-import { deleteResume, keyPrefix, markResumeLinked, putResume, signReceipt, signedResumeUrl, storageConfigured, sweepAbandonedResumes } from "../storage";
+import mammoth from "mammoth";
+import { deleteResume, getResumeBytes, keyPrefix, markResumeLinked, putResume, signReceipt, signedPhotoUrl, signedResumeUrl, storageConfigured, sweepAbandonedResumes } from "../storage";
 import { MAX_RESUME_BYTES, detectResumeKind } from "./resume-extract";
 import { interviewerScope, stamp } from "./candidates";
 
@@ -89,6 +90,14 @@ export async function deleteIfUnreferenced(key: string): Promise<boolean> {
 export async function resumeDownload(user: SessionUser, candidateId: string, ip?: string | null) {
   const rl = await rateLimit(`resume-download:${user.id}`, 60, 600);
   if (!rl.ok) throw new ApiError(429, "Too many downloads. Try again in a few minutes.");
+  const { c, key, fileName } = await storedResume(user, candidateId);
+  const link = await signedResumeUrl(key, fileName);
+  await audit(prisma, user, "Downloaded resume", `${c.name} (${c.id})`, { candidateId: c.id, ip });
+  return { ...link, fileName };
+}
+
+/** Same access rule as downloading: HR any candidate, interviewers only candidates in their scope. */
+async function storedResume(user: SessionUser, candidateId: string) {
   const isHr = user.role !== "interviewer";
   const c = await prisma.candidate.findFirst({
     where: { id: candidateId, ...(isHr ? {} : interviewerScope(user.interviewerId ?? "__none__")) },
@@ -97,9 +106,36 @@ export async function resumeDownload(user: SessionUser, candidateId: string, ip?
   if (!c) throw new ApiError(404, "Candidate not found");
   if (!c.resumeFileKey) throw new ApiError(404, "No original resume file is stored for this candidate.");
   const fileName = (c.resume as ResumeJson | null)?.fileName || `${c.id}-resume.${c.resumeFileKey.split(".").pop()}`;
-  const link = await signedResumeUrl(c.resumeFileKey, fileName);
-  await audit(prisma, user, "Downloaded resume", `${c.name} (${c.id})`, { candidateId: c.id, ip });
-  return { ...link, fileName };
+  return { c, key: c.resumeFileKey, fileName };
+}
+
+/** Short-lived link to the photo the candidate captured in the portal (same access rule as the resume). */
+export async function candidatePhoto(user: SessionUser, candidateId: string) {
+  const isHr = user.role !== "interviewer";
+  const c = await prisma.candidate.findFirst({
+    where: { id: candidateId, ...(isHr ? {} : interviewerScope(user.interviewerId ?? "__none__")) },
+    select: { photoKey: true },
+  });
+  if (!c) throw new ApiError(404, "Candidate not found");
+  if (!c.photoKey) throw new ApiError(404, "No photo has been captured for this candidate.");
+  return signedPhotoUrl(c.photoKey);
+}
+
+/**
+ * In-app preview of the original file. PDF: a short-lived link served inline (the browser's PDF viewer
+ * shows it). DOCX: browsers can't display Word files, so it is converted to HTML here; the client shows
+ * that HTML in a sandboxed iframe (no scripts), so content from the file can't run in the app.
+ */
+export async function resumePreview(user: SessionUser, candidateId: string, ip?: string | null) {
+  const rl = await rateLimit(`resume-download:${user.id}`, 60, 600);
+  if (!rl.ok) throw new ApiError(429, "Too many requests. Try again in a few minutes.");
+  const { c, key, fileName } = await storedResume(user, candidateId);
+  await audit(prisma, user, "Viewed resume", `${c.name} (${c.id})`, { candidateId: c.id, ip });
+  if (key.endsWith(".pdf")) return { kind: "pdf" as const, fileName, ...(await signedResumeUrl(key, fileName, "inline")) };
+  const { value } = await mammoth.convertToHtml({ buffer: await getResumeBytes(key) }).catch(() => {
+    throw new ApiError(422, "This Word file couldn't be converted for preview. Download it instead.");
+  });
+  return { kind: "docx" as const, fileName, html: value };
 }
 
 /* ------------------------------ abandoned uploads ------------------------------ */

@@ -17,7 +17,7 @@ import { ApiError } from "../errors";
 import type { SessionUser } from "../session";
 import { DEFAULT_TZ, utcToZoned } from "../time";
 import { log } from "../logger";
-import { deleteResume, markResumeLinked, resumeExists, verifyReceipt } from "../storage";
+import { deletePhoto, deleteResume, markResumeLinked, resumeExists, verifyReceipt } from "../storage";
 
 type Tx = Prisma.TransactionClient;
 
@@ -47,6 +47,8 @@ export function toApplication(a: AppWithHistory, opts: { redact?: boolean } = {}
     hrEvaluation: opts.redact ? undefined : ((a.hrEvaluation as unknown as Application["hrEvaluation"]) ?? undefined),
     decision: (a.decision as unknown as Application["decision"]) ?? undefined,
     autoInvite: opts.redact ? undefined : ((a.autoInvite as unknown as Application["autoInvite"]) ?? undefined),
+    inviteResends: a.inviteResends,
+    assessmentResets: a.assessmentResets,
   };
 }
 
@@ -74,6 +76,8 @@ export function toCandidate(c: CandWithRels, opts: { redact?: boolean } = {}): C
     verifiedByHr: c.verifiedByHr,
     // The object key never leaves the server; the client only learns whether a file is stored.
     resume: { ...(c.resume as unknown as ResumeInfo), fileStored: Boolean(c.resumeFileKey) },
+    // Same for the portal photo: only whether (and when) it was captured.
+    photoCapturedAt: c.photoKey && c.photoCapturedAt ? stamp(c.photoCapturedAt) : undefined,
     notes: opts.redact ? [] : (c.notes ?? []).map((n) => ({ id: n.id, text: n.text, by: n.byName, at: stamp(n.at) })),
     linkedin: c.linkedin ?? undefined,
     jobId: p?.jobId ?? "",
@@ -389,9 +393,10 @@ export async function deleteCandidate(user: SessionUser, id: string, ip?: string
     }
     await tx.candidate.delete({ where: { id } }); // notes, applications, history, interviews… cascade
     await audit(tx, user, "Deleted candidate", `${c.name} (${c.applications.length} application(s) removed)`, { ip });
-    return { ok: true as const, removedApplications: c.applications.length, fileKey: c.resumeFileKey };
+    return { ok: true as const, removedApplications: c.applications.length, fileKey: c.resumeFileKey, photoKey: c.photoKey };
   });
-  // The stored file goes with the candidate (after commit; a failure is logged for later cleanup).
+  // The stored files go with the candidate (after commit; a failure is logged for later cleanup).
   const resumeFileDeleted = out.fileKey ? await deleteResume(out.fileKey) : false;
+  if (out.photoKey) await deletePhoto(out.photoKey);
   return { ok: out.ok, removedApplications: out.removedApplications, resumeFileDeleted };
 }

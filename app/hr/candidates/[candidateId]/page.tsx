@@ -21,6 +21,7 @@ import {
   Phone,
   PlayCircle,
   Plus,
+  RotateCcw,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -36,14 +37,21 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ConfirmDialog, EmptyState, Field, FilterSelect, Initials, Panel, ScorePill, SimBadge, StatusBadge } from "@/components/ui-kit";
 import { SkillPicker } from "@/components/skill-picker";
-import { ResumeDownloadButton, ResumeReplaceButton } from "@/components/resume-download-button";
+import { ResumeDownloadButton, ResumeReplaceButton, ResumeViewButton } from "@/components/resume-download-button";
+import { CandidatePhoto } from "@/components/candidate-photo";
 import { CancelInterviewDialog, RescheduleDialog, ScheduleInterviewDialog } from "@/components/schedule-dialog";
 import { applicationActions, assessmentActions, candidateActions, sel, useDb, type InviteResult } from "@/lib/mock/store";
 import { MANUAL_TARGETS, MIN_REASON } from "@/lib/validation/candidate";
+import { REISSUE_LIMIT } from "@/lib/validation/portal";
 import { ASSESSMENT_PASS, SCREENING_THRESHOLD, SKILL_CONFIDENCE_THRESHOLD, allStages, pipelineStages, relTime, validateSkills } from "@/lib/mock/logic";
 import type { Interview, Stage } from "@/lib/mock/types";
 import { cn } from "@/lib/utils";
 import { inviteDisplay } from "@/lib/invite-status";
+
+/** Stages after the final round: only then can the candidate be assigned to another job. */
+const FINAL_STAGES: Stage[] = ["Offer", "Hired", "Rejected"];
+/** Pipeline order for the manual override; it offers only the stage after the current one. */
+const MANUAL_ORDER: Stage[] = ["Applied", "Screening", "Assessment", "Technical", "HR Round"];
 
 export default function CandidateProfilePage({ params }: { params: Promise<{ candidateId: string }> }) {
   const { candidateId } = use(params);
@@ -67,11 +75,11 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
   const [note, setNote] = useState("");
   const [asmChoice, setAsmChoice] = useState("");
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [inviteDays, setInviteDays] = useState("7");
   const [inviteDuration, setInviteDuration] = useState("");
   const [inviteReplace, setInviteReplace] = useState(false);
   const [issued, setIssued] = useState<InviteResult | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<string | null>(null);
+  const [reissueKind, setReissueKind] = useState<"resend" | "reset" | null>(null);
 
   useEffect(() => {
     if (!apps.length) return;
@@ -125,6 +133,32 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
   const idx = app ? pipelineStages.indexOf(app.stage) : -1;
   const timeline = app ? [...app.history].reverse() : [];
   const inviteTarget = asmChoice || jobAssessments[0]?.id;
+  // A new job can be assigned only once every application is past the final round (or there are none).
+  const canAssign = apps.every((a) => FINAL_STAGES.includes(a.stage));
+  // The override menu offers only the stage right after the current one (Offer/Hired go through their own flows).
+  // Rejected / Offer / Hired aren't in the order, so they get no override (indexOf -1 must not mean "Applied").
+  const stagePos = app ? MANUAL_ORDER.indexOf(app.stage) : -1;
+  const nextManual = stagePos >= 0 ? MANUAL_TARGETS.find((s) => s === MANUAL_ORDER[stagePos + 1]) : undefined;
+  // Resend invite / Reset assessment: a NEW assessment (questions + coding) with a new link, max 2 each.
+  // Hidden once the candidate has passed, or at Offer/Hired. The server enforces the same rules.
+  const latestInv = [...invitations].sort((x, y) => y.sentAt.localeCompare(x.sentAt))[0];
+  const passedAny = app ? db.results.some((r) => r.applicationId === app.id && r.passed) : false;
+  const reissueOpen = !!app && !passedAny && app.stage !== "Offer" && app.stage !== "Hired" && latestInv?.status !== "Started";
+  const resendsLeft = REISSUE_LIMIT - (app?.inviteResends ?? 0);
+  const resetsLeft = REISSUE_LIMIT - (app?.assessmentResets ?? 0);
+  const canResend = reissueOpen && resendsLeft > 0 && latestInv?.status !== "Completed" && (!!latestInv || app?.stage === "Assessment");
+  const canReset = reissueOpen && resetsLeft > 0 && latestInv?.status === "Completed";
+  const doReissue = async (kind: "resend" | "reset") => {
+    if (!app) return;
+    setBusy(true);
+    const r = await assessmentActions.reissue(app.id, kind);
+    setBusy(false);
+    setReissueKind(null);
+    if (!r.ok) return toast.error(r.error);
+    const what = kind === "resend" ? "New assessment sent" : "Assessment reset — new assessment sent";
+    if (r.value.delivery.sent) toast.success(`${what} to ${c?.email} (${r.value.used}/${r.value.limit} used). Link valid 24 hours.`);
+    else toast.warning(`${what}, but the email failed: ${r.value.delivery.error}`);
+  };
   const openInviteDialog = (replace = false) => {
     if (!inviteTarget) return toast.error("No active assessment for this job — create one first.");
     setInviteReplace(replace);
@@ -138,23 +172,14 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
   };
   const sendInvite = async () => {
     if (!app || !inviteTarget) return;
-    const days = Number(inviteDays);
     const duration = Number(inviteDuration);
-    if (!Number.isInteger(days) || days < 1 || days > 30) return toast.error("Link validity must be 1–30 days.");
     if (!Number.isInteger(duration) || duration < 10 || duration > 180) return toast.error("Duration must be 10–180 minutes.");
     setBusy(true);
-    const r = await assessmentActions.invite(app.id, inviteTarget, { expiresInDays: days, durationMin: duration, replace: inviteReplace });
+    const r = await assessmentActions.invite(app.id, inviteTarget, { durationMin: duration, replace: inviteReplace });
     setBusy(false);
     if (!r.ok) return toast.error(r.error);
     setInviteOpen(false);
     announce(r.value, inviteReplace ? "replaced" : "created");
-  };
-  const resend = async (id: string) => {
-    setBusy(true);
-    const r = await assessmentActions.resendInvitation(id);
-    setBusy(false);
-    if (!r.ok) return toast.error(r.error);
-    announce(r.value, "re-issued with a new link");
   };
   const retryEmail = async (id: string) => {
     setBusy(true);
@@ -195,32 +220,23 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
     if (app.stage === "Assessment") {
       if (openInvite) {
         const started = openInvite.status === "Started";
+        const failed = openInvite.delivery === "Failed";
         return box(
-          "border-warning/40 bg-warning/5",
-          started ? "Assessment in progress" : `Assessment invitation ${openInvite.status === "Sent" ? "sent" : "created"}`,
-          <div className="space-y-1.5">
+          failed ? "border-destructive/30 bg-destructive/5" : "border-warning/40 bg-warning/5",
+          started ? "Assessment in progress" : failed ? "Invitation email not delivered" : "Assessment invitation sent",
+          <div className="space-y-1.5" data-testid="invite-delivery">
             <p>
-              Created {openInvite.sentAt} · link expires {openInvite.expiresAt} · {openInvite.durationMin} min
-              {started && openInvite.deadlineAt ? ` · time runs out ${openInvite.deadlineAt}` : ""}.
+              {started && openInvite.deadlineAt
+                ? `Started by the candidate · time runs out ${openInvite.deadlineAt}`
+                : failed
+                  ? `Created ${openInvite.sentAt}`
+                  : `Sent ${openInvite.lastSentAt ?? openInvite.sentAt}`}
             </p>
-            <p className="flex flex-wrap items-center gap-2 text-xs" data-testid="invite-delivery">
-              <span className="font-mono">Link {openInvite.tokenHint}</span>
-              <StatusBadge value={openInvite.status} />
-              {openInvite.auto && <span className="rounded border px-1.5 py-0.5">automatic after screening</span>}
-              <span>
-                Email: <b>{openInvite.delivery}</b>
-                {openInvite.sendCount ? ` · ${openInvite.sendCount} attempt${openInvite.sendCount === 1 ? "" : "s"}` : ""}
-                {openInvite.lastSentAt ? ` · delivered ${openInvite.lastSentAt}` : ""}
-              </span>
-            </p>
-            {openInvite.delivery === "Failed" && openInvite.deliveryError && (
-              <p className="rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1 text-xs text-destructive" data-testid="invite-delivery-error">
-                Email failed: {openInvite.deliveryError}
+            {failed && openInvite.deliveryError && (
+              <p className="text-xs text-destructive" data-testid="invite-delivery-error">
+                {openInvite.deliveryError}
               </p>
             )}
-            <p className="text-xs">
-              Links are stored only as a hash, so an existing link can&apos;t be shown again. {openInvite.canRetrySameLink ? "Retry email re-sends the same link. " : ""}Resend issues a new link and disables the old one.
-            </p>
           </div>,
           <>
             {!started && openInvite.canRetrySameLink && openInvite.delivery === "Failed" && (
@@ -228,9 +244,9 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
                 <Send className="size-4" /> Retry email
               </Button>
             )}
-            {!started && (
-              <Button size="sm" variant="outline" disabled={busy || openInvite.delivery === "Sending"} onClick={() => resend(openInvite.id)}>
-                <Send className="size-4" /> Resend (new link)
+            {!started && canResend && (
+              <Button size="sm" variant="outline" disabled={busy || openInvite.delivery === "Sending"} onClick={() => setReissueKind("resend")}>
+                <Send className="size-4" /> Resend ({resendsLeft} left)
               </Button>
             )}
             <Button size="sm" variant="ghost" onClick={() => setRevokeTarget(openInvite.id)}>
@@ -367,7 +383,7 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
 
       <div className="mb-6 rounded-xl border bg-card p-5 shadow-card">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center">
-          <Initials name={c.name} className="size-14 text-base" />
+          <CandidatePhoto candidateId={c.id} name={c.name} capturedAt={c.photoCapturedAt} className="size-14 text-base" />
           <div className="flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-2xl font-semibold tracking-tight">{c.name}</h1>
@@ -395,9 +411,12 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" onClick={() => setAssignOpen(true)}>
-              <Plus className="size-4" /> Assign to job
-            </Button>
+            <ResumeViewButton candidateId={c.id} fileStored={c.resume.fileStored} size="default" />
+            {canAssign && (
+              <Button variant="outline" onClick={() => setAssignOpen(true)}>
+                <Plus className="size-4" /> Assign to job
+              </Button>
+            )}
             <Button variant="outline" onClick={() => setEditOpen(true)}>
               <Pencil className="size-4" /> Edit
             </Button>
@@ -408,15 +427,29 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
-                <DropdownMenuLabel className="text-xs text-muted-foreground">Manual stage override</DropdownMenuLabel>
-                {MANUAL_TARGETS
-                  .filter((s) => app && s !== app.stage && app.stage !== "Hired")
-                  .map((s) => (
-                    <DropdownMenuItem key={s} onClick={() => setOverride(s)}>
-                      Move to {s}
-                    </DropdownMenuItem>
-                  ))}
-                <DropdownMenuSeparator />
+                {nextManual && (
+                  <>
+                    <DropdownMenuLabel className="text-xs text-muted-foreground">Manual stage override</DropdownMenuLabel>
+                    <DropdownMenuItem onClick={() => setOverride(nextManual)}>Move to {nextManual}</DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                  </>
+                )}
+                {(canResend || canReset) && (
+                  <>
+                    <DropdownMenuLabel className="text-xs text-muted-foreground">Assessment</DropdownMenuLabel>
+                    {canResend && (
+                      <DropdownMenuItem onClick={() => setReissueKind("resend")}>
+                        <Send className="size-4" /> Resend invite <span className="ml-auto text-[11px] text-muted-foreground">{resendsLeft} left</span>
+                      </DropdownMenuItem>
+                    )}
+                    {canReset && (
+                      <DropdownMenuItem onClick={() => setReissueKind("reset")}>
+                        <RotateCcw className="size-4" /> Reset assessment <span className="ml-auto text-[11px] text-muted-foreground">{resetsLeft} left</span>
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuSeparator />
+                  </>
+                )}
                 <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setDelOpen(true)}>
                   <Trash2 className="size-4" /> Delete candidate
                 </DropdownMenuItem>
@@ -515,7 +548,7 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
                         <dd className="font-mono">{app.screening.educationScore}%</dd>
                       </div>
                     </dl>
-                    {invState && (
+                    {invState && app.stage !== "Rejected" && (
                       <div className="mt-4 rounded-lg border p-3 text-sm" data-testid="invite-status">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-muted-foreground">Assessment invitation</span>
@@ -612,6 +645,7 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
                 action={
                   <span className="flex items-center gap-2 text-xs text-muted-foreground">
                     <FileText className="size-3.5" /> {c.resume.fileStored ? c.resume.fileName ?? "Original file" : "No original file stored"}
+                    <ResumeViewButton candidateId={c.id} fileStored={c.resume.fileStored} />
                     <ResumeDownloadButton candidateId={c.id} fileStored={c.resume.fileStored} />
                     <ResumeReplaceButton candidateId={c.id} fileStored={c.resume.fileStored} />
                   </span>
@@ -722,7 +756,7 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
               ) : (
                 <EmptyState text={app.stage === "Assessment" ? (openInvite ? "Waiting for the candidate to complete the assessment." : "No invitation sent yet.") : "No assessment result for this application."} />
               )}
-              {invitations.length > 0 && (
+              {invitations.length > 0 && app.stage !== "Rejected" && (
                 <Panel title="Invitation history" className="mt-6">
                   <ul className="divide-y text-sm">
                     {[...invitations].reverse().map((i) => (
@@ -1066,13 +1100,10 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
           <DialogHeader>
             <DialogTitle>{inviteReplace ? "Replace invitation" : "Send assessment invitation"}</DialogTitle>
             <DialogDescription>
-              {db.assessments.find((a) => a.id === inviteTarget)?.name} for {c.name}. A one-time link is created and emailed when email is configured.
+              {db.assessments.find((a) => a.id === inviteTarget)?.name} for {c.name}. A one-time link, valid for 24 hours, is created and emailed.
             </DialogDescription>
           </DialogHeader>
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Link valid for (days)">
-              <Input type="number" min={1} max={30} value={inviteDays} onChange={(e) => setInviteDays(e.target.value)} aria-label="Link valid for (days)" />
-            </Field>
             <Field label="Duration (minutes)">
               <Input type="number" min={10} max={180} value={inviteDuration} onChange={(e) => setInviteDuration(e.target.value)} aria-label="Duration (minutes)" />
             </Field>
@@ -1124,6 +1155,18 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
           if (!r.ok) return toast.error(r.error);
           toast("Invitation revoked");
         }}
+      />
+      <ConfirmDialog
+        open={!!reissueKind}
+        onOpenChange={(o) => !o && setReissueKind(null)}
+        title={reissueKind === "reset" ? `Reset ${c.name}'s assessment?` : `Resend the invite to ${c.name}?`}
+        description={
+          reissueKind === "reset"
+            ? `${c.name} gets a different assessment (new questions and coding for ${job?.title ?? "this job"}) and a new link valid for 24 hours. The previous result stays in the history${app?.stage === "Rejected" ? ", and the application moves back to the Assessment stage" : ""}. Resets left after this: ${resetsLeft - 1} of ${REISSUE_LIMIT}.`
+            : `${c.name} gets a new assessment (new questions and coding for ${job?.title ?? "this job"}) and a new link valid for 24 hours. Any current link stops working. Resends left after this: ${resendsLeft - 1} of ${REISSUE_LIMIT}.`
+        }
+        confirmLabel={reissueKind === "reset" ? "Reset assessment" : "Resend invite"}
+        onConfirm={() => reissueKind && doReissue(reissueKind)}
       />
       <ConfirmDialog
         open={delOpen}

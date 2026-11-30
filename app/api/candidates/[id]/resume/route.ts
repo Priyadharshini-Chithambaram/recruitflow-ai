@@ -3,15 +3,18 @@ import { clientIp, route } from "@/lib/server/api";
 import { ApiError } from "@/lib/server/errors";
 import { rateLimit } from "@/lib/server/rate-limit";
 import { requireUser } from "@/lib/server/session";
-import { removeCandidateResume, replaceCandidateResume, resumeDownload } from "@/lib/server/services/resume-files";
+import { removeCandidateResume, replaceCandidateResume, resumeDownload, resumePreview } from "@/lib/server/services/resume-files";
 
 export const runtime = "nodejs";
 type P = { id: string };
 
-/** GET /api/candidates/:id/resume → { url, expiresAt, expiresIn, fileName }: a short-lived presigned download link. */
+/**
+ * GET /api/candidates/:id/resume → { url, expiresAt, expiresIn, fileName }: a short-lived presigned download link.
+ * GET /api/candidates/:id/resume?view=1 → preview: { kind: "pdf", url (inline) } or { kind: "docx", html }.
+ */
 export const GET = route<P>(async (req, { id }) => {
   const user = await requireUser(["hr", "interviewer"]);
-  const out = await resumeDownload(user, id, clientIp(req));
+  const out = req.nextUrl.searchParams.get("view") === "1" ? await resumePreview(user, id, clientIp(req)) : await resumeDownload(user, id, clientIp(req));
   return NextResponse.json(out, { headers: { "Cache-Control": "no-store" } });
 });
 

@@ -5,6 +5,11 @@ import "server-only";
 const apiKey = () => process.env.OPENAI_API_KEY || "";
 
 export const OPENAI_MODEL = process.env.OPENAI_MODEL || "";
+/**
+ * Optional (minimal | low | medium | high). Reasoning tokens are billed as output, so "low" or "minimal" cuts
+ * cost for extraction-style work. Sent only when set: models without reasoning reject the parameter.
+ */
+const REASONING_EFFORT = (process.env.OPENAI_REASONING_EFFORT || "").trim().toLowerCase();
 
 export function openaiConfigured(): boolean {
   return apiKey().length > 0 && OPENAI_MODEL.length > 0;
@@ -52,6 +57,7 @@ async function openaiJsonOnce(opts: JsonOpts): Promise<{ text: string; model: st
         input: [{ role: "user", content: opts.content }],
         text: { format: { type: "json_schema", name: opts.schemaName, schema: opts.schema, strict: true } },
         max_output_tokens: opts.maxOutputTokens ?? 16_000,
+        ...(REASONING_EFFORT && { reasoning: { effort: REASONING_EFFORT } }),
         store: false,
       }),
       signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
