@@ -8,7 +8,7 @@ import { FilterSelect, Initials, Panel, PageHeader, StatCard } from "@/component
 import { useSession } from "@/components/session";
 import { useDb, sel } from "@/lib/mock/store";
 import { useActivity } from "@/lib/use-activity";
-import { DEMO_TODAY, relTime } from "@/lib/mock/logic";
+import { DEMO_TODAY, compositeScore, relTime, validateSkills } from "@/lib/mock/logic";
 import { assessmentStats, filterApps, funnel, interviewStats, outcomes, rangeStart, weekly } from "@/lib/mock/analytics";
 
 const tip = { contentStyle: { background: "var(--color-card)", border: "1px solid var(--color-border)", borderRadius: "0.75rem", fontSize: "12px" } };
@@ -22,6 +22,21 @@ export default function Dashboard() {
   const f = { jobId: job, from: rangeStart(range), to: DEMO_TODAY };
   const apps = useMemo(() => filterApps(db, f), [db, job, range]); // eslint-disable-line react-hooks/exhaustive-deps
   const allForJob = useMemo(() => filterApps(db, { ...f, from: "2000-01-01" }), [db, job]); // eslint-disable-line react-hooks/exhaustive-deps
+  const topCandidates = useMemo(
+    () =>
+      apps
+        .flatMap((app) => {
+          const candidate = db.candidates.find((c) => c.id === app.candidateId);
+          const role = db.jobs.find((j) => j.id === app.jobId);
+          const result = sel.resultFor(db, app.id);
+          if (!candidate || !role || !result?.passed || app.stage === "Rejected") return [];
+          const skillConfidence = validateSkills(candidate, role, result).overall;
+          return [{ app, candidate, role, score: compositeScore(app.match, result.overall, skillConfidence) }];
+        })
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 5),
+    [apps, db]
+  );
   const candIds = new Set(apps.map((a) => a.candidateId));
   const asm = assessmentStats(db, apps);
   const ivs = interviewStats(db, allForJob);
@@ -94,6 +109,36 @@ export default function Dashboard() {
           <StatCard key={s.label} label={s.label} value={s.value} hint={s.hint} icon={s.icon} />
         ))}
       </div>
+
+      <Panel
+        title="Top candidate rankings"
+        className="mt-6"
+        action={<Link href="/hr/rankings" className="text-xs text-primary hover:underline">View all</Link>}
+      >
+        {topCandidates.length ? (
+          <ol className="divide-y">
+            {topCandidates.map(({ app, candidate, role, score }, index) => (
+              <li key={app.id}>
+                <Link
+                  href={`/hr/candidates/${candidate.id}?app=${app.id}`}
+                  className="flex items-center gap-3 py-3 first:pt-0 last:pb-0 hover:text-primary"
+                >
+                  <span className="w-6 shrink-0 font-mono text-xs text-muted-foreground">#{index + 1}</span>
+                  <Initials name={candidate.name} className="size-8 text-xs" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">{candidate.name}</span>
+                    <span className="block truncate text-xs text-muted-foreground">{role.title}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-sm font-semibold">{score}%</span>
+                </Link>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="py-4 text-sm text-muted-foreground">No assessment-passed applicants in this date range.</p>
+        )}
+        <p className="mt-3 text-[11px] text-muted-foreground">Composite scores are simulated: 30% resume match + 50% assessment + 20% skill confidence.</p>
+      </Panel>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-3">
         <Panel title="Applications per week" className="lg:col-span-2">

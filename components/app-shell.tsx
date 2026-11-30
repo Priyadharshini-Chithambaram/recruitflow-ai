@@ -12,7 +12,6 @@ import {
   Calendar,
   CalendarCheck,
   ClipboardCheck,
-  ClipboardList,
   Code2,
   FileSearch,
   FileText,
@@ -22,7 +21,6 @@ import {
   Loader2,
   LogOut,
   Menu,
-  RotateCcw,
   Search,
   Settings,
   Sparkles,
@@ -40,20 +38,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
 import { logout as authLogout, type Role } from "@/lib/auth";
 import { useSession as useAuthSession } from "next-auth/react";
-import { hydrateRemote, isRemoteReady, resetDemoData, useDb, setActorName } from "@/lib/mock/store";
+import { hydrateRemote, isRemoteReady, useDb, setActorName } from "@/lib/mock/store";
 import type { User as UserT } from "@/lib/mock/types";
 import { SessionContext } from "@/components/session";
 
@@ -75,7 +63,6 @@ const nav: Record<Role, Group[]> = {
       title: "Assessments",
       items: [
         { label: "Assessments", slug: "assessments", icon: ClipboardCheck },
-        { label: "Question Bank", slug: "questions", icon: ClipboardList },
         { label: "Coding Challenges", slug: "coding", icon: Code2 },
         { label: "Skill Validation & Ranking", slug: "rankings", icon: Trophy },
       ],
@@ -288,12 +275,9 @@ function GlobalSearch({ role, user }: { role: Role; user: UserT }) {
   );
 }
 
-const showDemoTools = process.env.NEXT_PUBLIC_SHOW_DEMO_ACCOUNTS === "1";
-
 export function AppShell({ role, children }: { role: Role; children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
   const [open, setOpen] = useState(false);
-  const [resetOpen, setResetOpen] = useState(false);
   const router = useRouter();
   const db = useDb();
   const { data: authSession, status } = useAuthSession();
@@ -365,16 +349,6 @@ export function AppShell({ role, children }: { role: Role; children: ReactNode }
 
   const footer = (isCollapsed?: boolean) => (
     <div className="space-y-1 border-t border-sidebar-border p-3">
-      {showDemoTools && (
-      <button
-        onClick={() => setResetOpen(true)}
-        className={cn("flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-sm text-sidebar-foreground hover:bg-sidebar-accent", isCollapsed && "justify-center")}
-        title="Reset demo data"
-      >
-        <RotateCcw className="size-4" />
-        {!isCollapsed && "Reset demo data"}
-      </button>
-      )}
       <button
         onClick={logout}
         className={cn("flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-sm text-sidebar-foreground hover:bg-sidebar-accent", isCollapsed && "justify-center")}
@@ -437,27 +411,6 @@ export function AppShell({ role, children }: { role: Role; children: ReactNode }
         </div>
       </div>
 
-      <AlertDialog open={resetOpen} onOpenChange={setResetOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Reset demo data?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This restores the sample records of modules that still run in the browser (candidates, assessments, interviews…) and discards changes made to them here. Data already stored in the database, such as jobs, is not affected.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                resetDemoData();
-                toast.success("Demo data reset");
-              }}
-            >
-              Reset data
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </SessionContext.Provider>
   );
 }

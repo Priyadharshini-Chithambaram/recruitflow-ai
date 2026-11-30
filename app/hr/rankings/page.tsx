@@ -2,19 +2,18 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { AlertTriangle, Scale } from "lucide-react";
+import { Eye, Scale } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { EmptyState, FilterSelect, Initials, PageHeader, ScorePill, SimBadge, StatusBadge } from "@/components/ui-kit";
 import { sel, useDb } from "@/lib/mock/store";
-import { ASSESSMENT_PASS, SCREENING_THRESHOLD, SKILL_CONFIDENCE_THRESHOLD, compositeScore, validateSkills } from "@/lib/mock/logic";
+import { ASSESSMENT_PASS, SCREENING_THRESHOLD, compositeScore, validateSkills } from "@/lib/mock/logic";
 
 export default function RankingsPage() {
   const db = useDb();
   const jobsWithResults = db.jobs.filter((j) => db.results.some((r) => r.passed && db.applications.find((a) => a.id === r.applicationId)?.jobId === j.id));
   const [jobId, setJobId] = useState(jobsWithResults[0]?.id ?? db.jobs[0]?.id ?? "");
-  const [flagOnly, setFlagOnly] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [compare, setCompare] = useState(false);
   const job = sel.job(db, jobId);
@@ -29,21 +28,19 @@ export default function RankingsPage() {
         // Stage 4 only ranks candidates who cleared screening and the assessment (>= 70%) and are still in the process.
         if (!c || !r || !r.passed || a.stage === "Rejected") return null;
         const sv = validateSkills(c, job, r);
-        // overall confidence below 80% → "potential skill exaggeration" flag; the candidate continues (never auto-rejected)
-        const exaggeration = sv.overall < SKILL_CONFIDENCE_THRESHOLD;
-        return { app: a, c, r, sv, exaggeration, composite: compositeScore(a.match, r.overall, sv.overall) };
+        return { app: a, c, r, sv, composite: compositeScore(a.match, r.overall, sv.overall) };
       })
       .filter((x): x is NonNullable<typeof x> => Boolean(x))
       .sort((a, b) => b.composite - a.composite);
   }, [db, job]);
-  const shown = rows.filter((r) => !flagOnly || r.exaggeration || r.sv.flagged.length);
+  const shown = rows;
   const cmp = rows.filter((r) => picked.includes(r.app.id));
 
   return (
     <>
       <PageHeader
         title="Skill validation & ranking"
-        description={`Candidates who passed the assessment (≥ ${ASSESSMENT_PASS}%). Skill confidence combines resume evidence with assessment scores; below ${SKILL_CONFIDENCE_THRESHOLD}% raises a "potential skill exaggeration" flag for the interviewer. Flags never auto-reject.`}
+        description={`Candidates who passed the assessment (≥ ${ASSESSMENT_PASS}%). Scores and skill validation are simulated for this phase.`}
         actions={
           <>
             <FilterSelect value={jobId} onChange={(v) => (setJobId(v), setPicked([]))} options={db.jobs.map((j) => ({ value: j.id, label: j.title }))} className="w-52" />
@@ -54,9 +51,6 @@ export default function RankingsPage() {
         }
       />
       <div className="mb-4 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-        <label className="flex items-center gap-1.5">
-          <Checkbox checked={flagOnly} onCheckedChange={(v) => setFlagOnly(Boolean(v))} /> Flagged only
-        </label>
         <span>Composite = 30% resume match + 50% assessment + 20% skill confidence</span>
         <SimBadge />
       </div>
@@ -75,8 +69,8 @@ export default function RankingsPage() {
                   <th className="px-3 py-3 font-medium">Assessment</th>
                   <th className="px-3 py-3 font-medium">Skill confidence</th>
                   <th className="px-3 py-3 font-medium">Composite</th>
-                  <th className="px-3 py-3 font-medium">Flags</th>
                   <th className="px-3 py-3 font-medium">Stage</th>
+                  <th className="w-12 px-3 py-3"><span className="sr-only">Profile</span></th>
                 </tr>
               </thead>
               <tbody className="divide-y">
@@ -106,24 +100,18 @@ export default function RankingsPage() {
                       <ScorePill value={row.r.overall} threshold={ASSESSMENT_PASS} />
                     </td>
                     <td className="px-3 py-3">
-                      <ScorePill value={row.sv.overall} threshold={SKILL_CONFIDENCE_THRESHOLD} />
+                      <span className="font-mono">{row.sv.overall}%</span>
                     </td>
                     <td className="px-3 py-3 font-mono text-base font-semibold">{row.composite}</td>
                     <td className="px-3 py-3">
-                      {row.exaggeration || row.sv.flagged.length ? (
-                        <span className="inline-flex items-start gap-1 text-xs text-warning-foreground">
-                          <AlertTriangle className="mt-px size-3.5 shrink-0 text-warning" />
-                          <span>
-                            {row.exaggeration && <span className="block font-medium">Potential skill exaggeration</span>}
-                            {row.sv.flagged.length > 0 && <span className="block">{row.sv.flagged.join(", ")}</span>}
-                          </span>
-                        </span>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">—</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-3">
                       <StatusBadge value={row.app.stage} />
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <Button asChild size="icon" variant="ghost">
+                        <Link href={`/hr/candidates/${row.c.id}?app=${row.app.id}`} aria-label={`View ${row.c.name}'s profile`} title="View candidate profile">
+                          <Eye className="size-4" />
+                        </Link>
+                      </Button>
                     </td>
                   </tr>
                 ))}
@@ -160,7 +148,7 @@ export default function RankingsPage() {
                   ["Experience", (r: (typeof cmp)[number]) => `${r.c.experience} yrs`],
                   ...r0(cmp).map((s) => [s, (r: (typeof cmp)[number]) => {
                     const row = r.sv.rows.find((x) => x.skill === s);
-                    return row ? `${row.confidence}%${row.flag ? " ⚠" : ""}` : "—";
+                    return row ? `${row.confidence}%` : "—";
                   }] as const),
                 ].map(([label, fn]) => (
                   <tr key={label as string}>
@@ -175,7 +163,6 @@ export default function RankingsPage() {
               </tbody>
             </table>
           </div>
-          <p className="text-[11px] text-muted-foreground">⚠ = confidence below {SKILL_CONFIDENCE_THRESHOLD}% (flag for interview probing, not a rejection).</p>
         </DialogContent>
       </Dialog>
     </>
