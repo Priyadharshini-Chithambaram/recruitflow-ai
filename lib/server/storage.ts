@@ -17,12 +17,14 @@ import { log } from "./logger";
 
 /*
  * Private resume storage on Neon Object Storage (S3-compatible API, per-branch endpoint,
- * path-style addressing, SigV4). Variable names are the ones `neon env pull` writes:
+ * path-style addressing, SigV4). Variables (all Neon values; Neon runs on AWS infrastructure and speaks
+ * the S3 protocol, which is why `neon env pull` writes them as AWS_*. Those names are still accepted
+ * as a fallback, so a fresh pull keeps working):
  *
- *   AWS_ENDPOINT_URL_S3     https://br-…​.storage.c-N.<region>.aws.neon.tech   (the branch's storage endpoint)
- *   AWS_ACCESS_KEY_ID       Neon storage credential token id (nak_live_…), scopes storage:read + storage:write
- *   AWS_SECRET_ACCESS_KEY   its secret (nsk_live_…)
- *   AWS_REGION              e.g. us-east-2
+ *   NEON_STORAGE_ENDPOINT          (or AWS_ENDPOINT_URL_S3)    https://br-….storage.c-N.<region>.aws.neon.tech
+ *   NEON_STORAGE_ACCESS_KEY_ID     (or AWS_ACCESS_KEY_ID)      Neon storage token id (nak_live_…), storage:read + storage:write
+ *   NEON_STORAGE_SECRET_ACCESS_KEY (or AWS_SECRET_ACCESS_KEY)  its secret (nsk_live_…)
+ *   NEON_STORAGE_REGION            (or AWS_REGION)             region code of the Neon project, e.g. ap-southeast-1 (Singapore)
  *   NEON_STORAGE_BUCKET     the private bucket for resumes
  *   RESUME_KEY_PREFIX       optional key prefix that isolates an environment, e.g. "e2e/" for tests
  *   RESUME_URL_TTL_SECONDS  download-link lifetime, default 300, clamped to 60–900
@@ -41,6 +43,10 @@ import { log } from "./logger";
 
 const env = (k: string) => process.env[k]?.trim() || "";
 const bucket = () => env("NEON_STORAGE_BUCKET");
+const endpoint = () => env("NEON_STORAGE_ENDPOINT") || env("AWS_ENDPOINT_URL_S3");
+const region = () => env("NEON_STORAGE_REGION") || env("AWS_REGION");
+const accessKeyId = () => env("NEON_STORAGE_ACCESS_KEY_ID") || env("AWS_ACCESS_KEY_ID");
+const secretAccessKey = () => env("NEON_STORAGE_SECRET_ACCESS_KEY") || env("AWS_SECRET_ACCESS_KEY");
 
 /** "" or "segment/" (lowercase letters, digits, dashes). Anything else is ignored. */
 export function keyPrefix(): string {
@@ -49,21 +55,21 @@ export function keyPrefix(): string {
 }
 
 export function storageConfigured(): boolean {
-  return Boolean(bucket() && env("AWS_ENDPOINT_URL_S3") && env("AWS_ACCESS_KEY_ID") && env("AWS_SECRET_ACCESS_KEY"));
+  return Boolean(bucket() && endpoint() && accessKeyId() && secretAccessKey());
 }
 
 let client: S3Client | null = null;
 let clientSig = "";
 function s3(): S3Client {
-  const sig = [env("AWS_ENDPOINT_URL_S3"), env("AWS_REGION"), env("AWS_ACCESS_KEY_ID")].join("|");
+  const sig = [endpoint(), region(), accessKeyId()].join("|");
   if (client && sig === clientSig) return client;
   clientSig = sig;
   client = new S3Client({
-    region: env("AWS_REGION") || "us-east-2",
-    endpoint: env("AWS_ENDPOINT_URL_S3"),
+    region: region() || "ap-southeast-1",
+    endpoint: endpoint(),
     forcePathStyle: true, // Neon supports path-style addressing only
     requestChecksumCalculation: "WHEN_REQUIRED", // as recommended by Neon's quickstart
-    credentials: { accessKeyId: env("AWS_ACCESS_KEY_ID"), secretAccessKey: env("AWS_SECRET_ACCESS_KEY") },
+    credentials: { accessKeyId: accessKeyId(), secretAccessKey: secretAccessKey() },
     maxAttempts: 3, // retries 5xx / SlowDown / network errors with backoff
   });
   return client;
@@ -73,7 +79,7 @@ export const urlTtlSeconds = () => Math.min(900, Math.max(60, Number(env("RESUME
 
 function requireStorage() {
   if (!storageConfigured()) {
-    throw new ApiError(503, "Resume storage isn't configured: set NEON_STORAGE_BUCKET, AWS_ENDPOINT_URL_S3, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY on the server.");
+    throw new ApiError(503, "Resume storage isn't configured: set NEON_STORAGE_BUCKET, NEON_STORAGE_ENDPOINT, NEON_STORAGE_ACCESS_KEY_ID and NEON_STORAGE_SECRET_ACCESS_KEY on the server.");
   }
 }
 
@@ -118,7 +124,7 @@ let privacyVerified = false;
 /** Fail closed if the bucket serves objects without a signature. Runs once per process. */
 async function assertNotPublic(key: string, justCreated: boolean) {
   if (privacyVerified) return;
-  const url = `${env("AWS_ENDPOINT_URL_S3").replace(/\/+$/, "")}/${encodeURIComponent(bucket())}/${key.split("/").map(encodeURIComponent).join("/")}`;
+  const url = `${endpoint().replace(/\/+$/, "")}/${encodeURIComponent(bucket())}/${key.split("/").map(encodeURIComponent).join("/")}`;
   let status = 0;
   try {
     status = (await fetch(url, { method: "GET", cache: "no-store", signal: AbortSignal.timeout(10_000) })).status;

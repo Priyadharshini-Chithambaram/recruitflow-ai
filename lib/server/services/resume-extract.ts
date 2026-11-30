@@ -1,22 +1,14 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import Anthropic from "@anthropic-ai/sdk";
 import mammoth from "mammoth";
 import { ExtractedResumeSchema, type ExtractedResume } from "@/lib/smart-resume/types";
-import { CLAUDE_MODEL, aiConfigured as claudeConfigured, claude } from "../ai/claude";
-import { GeminiError, geminiConfigured, geminiJson, type GeminiPart } from "../ai/gemini";
+import { OpenAIError, openaiConfigured, openaiJson, type OpenAIInput } from "../ai/openai";
 import { ApiError } from "../errors";
 import { log } from "../logger";
 
 export const MAX_RESUME_BYTES = 5 * 1024 * 1024;
 
-export type AiProvider = "gemini" | "claude";
-/** AI_PROVIDER=gemini|claude. Default: Gemini when a Google key is set, otherwise Claude. */
-export function aiProvider(): AiProvider {
-  const p = (process.env.AI_PROVIDER || "").toLowerCase();
-  if (p === "gemini" || p === "claude") return p;
-  return geminiConfigured() ? "gemini" : "claude";
-}
+export type AiProvider = "openai";
 
 type Kind = "pdf" | "docx";
 
@@ -145,13 +137,10 @@ function toExtracted(r: Raw): ExtractedResume {
   });
 }
 
-/** Extract structured resume data with the configured AI provider. Throws ApiError with an honest message on any failure. */
+/** Extract structured resume data with OpenAI. Throws ApiError with an honest message on any failure. */
 export async function extractResume(buf: Buffer, fileName: string): Promise<{ data: ExtractedResume; model: string; provider: AiProvider }> {
-  const provider = aiProvider();
-  const configured = provider === "gemini" ? geminiConfigured() : claudeConfigured();
-  if (!configured) {
-    throw new ApiError(503, provider === "gemini" ? "AI extraction isn't configured: set GOOGLE_API (or GEMINI_API_KEY) on the server." : "AI extraction isn't configured: set ANTHROPIC_API_KEY (or Claude_API) on the server.");
-  }
+  const provider: AiProvider = "openai";
+  if (!openaiConfigured()) throw new ApiError(503, "AI extraction isn't configured: set OPENAI_API_KEY and OPENAI_MODEL on the server.");
   if (buf.length === 0) throw new ApiError(400, "The file is empty.");
   if (buf.length > MAX_RESUME_BYTES) throw new ApiError(413, "File exceeds the 5 MB limit.");
   const kind = detectResumeKind(buf, fileName);
@@ -165,7 +154,7 @@ export async function extractResume(buf: Buffer, fileName: string): Promise<{ da
     if (docxText.length < 30) throw new ApiError(422, "No readable text was found in the Word file.");
   }
 
-  const { text, model, usage } = provider === "gemini" ? await callGemini(buf, kind, docxText) : await callClaude(buf, kind, docxText);
+  const { text, model, usage } = await callOpenAI(buf, kind, docxText);
   let raw: Raw;
   try {
     raw = JSON.parse(text) as Raw;
@@ -205,18 +194,18 @@ function normalizeRaw(r: Partial<Raw>): Raw {
   };
 }
 
-async function callGemini(buf: Buffer, kind: Kind, docxText: string) {
-  const parts: GeminiPart[] =
+async function callOpenAI(buf: Buffer, kind: Kind, docxText: string) {
+  const content: OpenAIInput[] =
     kind === "pdf"
-      ? [{ inlineData: { mimeType: "application/pdf", data: buf.toString("base64") } }, { text: prompt() }]
-      : [{ text: `${prompt()}\n\n<resume>\n${docxText}\n</resume>` }];
+      ? [{ type: "input_file", filename: "resume.pdf", file_data: `data:application/pdf;base64,${buf.toString("base64")}` }, { type: "input_text", text: prompt() }]
+      : [{ type: "input_text", text: `${prompt()}\n\n<resume>\n${docxText}\n</resume>` }];
   try {
-    return await geminiJson({ system: SYSTEM, parts, schema: RESUME_JSON_SCHEMA });
+    return await openaiJson({ system: SYSTEM, content, schema: RESUME_JSON_SCHEMA, schemaName: "resume", maxOutputTokens: 16_000 });
   } catch (e) {
-    if (!(e instanceof GeminiError)) throw e;
-    log.error("gemini_error", { kind: e.kind, status: e.status, message: e.message.slice(0, 300) });
+    if (!(e instanceof OpenAIError)) throw e;
+    log.error("openai_error", { kind: e.kind, status: e.status, message: e.message.slice(0, 300) });
     switch (e.kind) {
-      case "auth": throw new ApiError(503, "The AI service rejected the API key. Check GOOGLE_API / GEMINI_API_KEY.");
+      case "auth": throw new ApiError(503, "The AI service rejected the API key. Check OPENAI_API_KEY.");
       case "rate_limit": throw new ApiError(429, "The AI service is rate-limiting requests. Try again in a minute.");
       case "bad_request": throw new ApiError(422, "The AI service couldn't process this file. Try a different PDF/DOCX or enter the details manually.");
       case "blocked": throw new ApiError(422, "The AI service declined to process this document. Enter the details manually.");
@@ -225,47 +214,4 @@ async function callGemini(buf: Buffer, kind: Kind, docxText: string) {
       default: throw new ApiError(502, "The AI service is unavailable right now. Try again shortly.");
     }
   }
-}
-
-async function callClaude(buf: Buffer, kind: Kind, docxText: string) {
-  const content: Anthropic.Beta.BetaContentBlockParam[] =
-    kind === "pdf"
-      ? [
-          { type: "document", source: { type: "base64", media_type: "application/pdf", data: buf.toString("base64") } },
-          { type: "text", text: prompt() },
-        ]
-      : [{ type: "text", text: `${prompt()}\n\n<resume>\n${docxText}\n</resume>` }];
-
-  let msg: Anthropic.Beta.BetaMessage;
-  try {
-    msg = await claude().beta.messages.create({
-      model: CLAUDE_MODEL,
-      max_tokens: 16000,
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-      system: SYSTEM,
-      output_config: { effort: "low", format: { type: "json_schema", schema: RESUME_JSON_SCHEMA } },
-      messages: [{ role: "user", content }],
-    });
-  } catch (e) {
-    if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) {
-      log.error("claude_auth_failed", { status: e.status });
-      throw new ApiError(503, "The AI service rejected the API key. Check ANTHROPIC_API_KEY / Claude_API.");
-    }
-    if (e instanceof Anthropic.RateLimitError) throw new ApiError(429, "The AI service is rate-limiting requests. Try again in a minute.");
-    if (e instanceof Anthropic.BadRequestError) {
-      log.error("claude_bad_request", { message: e.message });
-      throw new ApiError(422, "The AI service couldn't process this file. Try a different PDF/DOCX or enter the details manually.");
-    }
-    if (e instanceof Anthropic.APIError) {
-      log.error("claude_api_error", { status: e.status });
-      throw new ApiError(502, "The AI service is unavailable right now. Try again shortly.");
-    }
-    if (e instanceof Anthropic.APIConnectionError) throw new ApiError(502, "Couldn't reach the AI service. Check the server's internet connection.");
-    throw e;
-  }
-  if (msg.stop_reason === "refusal") throw new ApiError(422, "The AI service declined to process this document. Enter the details manually.");
-  if (msg.stop_reason === "max_tokens") throw new ApiError(422, "The resume is too long to extract in one pass. Enter the details manually.");
-  const text = msg.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
-  return { text, model: msg.model, usage: { input: msg.usage.input_tokens, output: msg.usage.output_tokens } as Record<string, unknown> };
 }

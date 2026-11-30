@@ -60,3 +60,4 @@ scripts/
 .env.production.example
 .env.staging
 .env.staging.example
+.neon

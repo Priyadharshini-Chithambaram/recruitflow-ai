@@ -46,13 +46,13 @@ pnpm dev
 
 TalentFlow is moving from browser mock data to PostgreSQL one module at a time. See `docs/MIGRATION_PLAN.md`.
 
-**Already on the database:** authentication and roles (Auth.js), jobs, candidates, applications and stage history, AI resume extraction (`AI_PROVIDER=gemini` with `GOOGLE_API`, or `claude` with an Anthropic Console API key), rule-based resume screening, private storage of the original resume on Neon Object Storage with short-lived signed downloads (see `docs/STORAGE.md`), plus the audit log of those actions. **Still in the browser store:** assessments, the portal, interviews, feedback, offers and notifications. Their stage changes sync to the server through a validated bridge (see the plan).
+**Already on the database:** authentication and roles (Auth.js), jobs, candidates, applications and stage history, AI resume extraction and assessment generation (OpenAI: `OPENAI_API_KEY` and `OPENAI_MODEL`), rule-based resume screening, private storage of the original resume on Neon Object Storage with short-lived signed downloads (see `docs/STORAGE.md`), plus the audit log of those actions. **Still in the browser store:** assessments, the portal, interviews, feedback, offers and notifications. Their stage changes sync to the server through a validated bridge (see the plan).
 
 ### Setup
 
 ```bash
 pnpm install                  # also runs `prisma generate`
-cp .env.example .env          # fill in DATABASE_URL, DIRECT_URL, AUTH_SECRET, SEED_ADMIN_EMAIL, SEED_ADMIN_PASSWORD
+cp .env.example .env          # run `neon env pull` for DATABASE_URL, DATABASE_URL_UNPOOLED and AWS_* storage vars; then fill in AUTH_SECRET, SEED_ADMIN_EMAIL, SEED_ADMIN_PASSWORD
 cp .env .env.local            # Next.js reads .env.local
 pnpm db:migrate               # apply migrations (prisma migrate deploy)
 pnpm db:seed                  # WIPES the schema, then creates the admin account + coding-challenge library (no sample data)
@@ -63,7 +63,7 @@ Sign in with `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`. The admin account opens
 
 ### Tests
 
-Integration and E2E tests use an **isolated schema** (`e2e`) so they never touch your working data. Create `.env.e2e.local` (gitignored) with the same values as `.env`, but add `&schema=e2e` to `DATABASE_URL` and `DIRECT_URL`. Then:
+Integration and E2E tests use an **isolated schema** (`e2e`) so they never touch your working data. Create `.env.e2e.local` (gitignored) with the same values as `.env`, but add `&schema=e2e` to `DATABASE_URL` and `DATABASE_URL_UNPOOLED`. Then:
 
 ```bash
 pnpm test                                   # unit tests (no DB)

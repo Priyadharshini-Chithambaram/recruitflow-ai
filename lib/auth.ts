@@ -3,12 +3,9 @@
 // cookie; role checks are enforced on the server (middleware + every API route).
 // Candidates never sign in — they use one-time invitation links.
 import { signIn, signOut } from "next-auth/react";
-import type { Role, User } from "@/lib/mock/types";
+import type { Role } from "@/lib/mock/types";
 
 export type { Role };
-
-/** Quick-fill sign-in shortcuts. Empty: there are no demo accounts. */
-export const demoAccounts: User[] = [];
 
 export type LoginResult = { ok: true } | { ok: false; error: string };
 
