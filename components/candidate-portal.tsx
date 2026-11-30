@@ -4,8 +4,9 @@
 // request header. Nothing here imports the HR mock store, the seed or any scoring code: the browser
 // never holds answer keys, and the timer shown is only a view of the server's deadline.
 import { useCallback, useEffect, useRef, useState } from "react";
+import Image from "next/image";
 import { toast } from "sonner";
-import { AlertTriangle, ArrowLeft, ArrowRight, CheckCircle2, Clock, CloudOff, Code2, Flag, Loader2, PlayCircle, ShieldCheck, Sparkles, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Camera, CheckCircle2, Clock, CloudOff, Code2, Flag, Loader2, PlayCircle, ShieldCheck, Sparkles, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -33,6 +34,11 @@ type Res<T> = { ok: true; data: T } | { ok: false; status: number; error: string
 const TOKEN_HEADER = "x-invitation-token";
 const emptyDelta = (): Delta => ({ answers: {}, code: {} });
 const isEmpty = (d: Delta) => !Object.keys(d.answers).length && !Object.keys(d.code).length && d.flagged === undefined && d.currentIndex === undefined;
+const profileStorageKey = (token: string) => {
+  let hash = 2166136261;
+  for (const char of token) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0;
+  return `tf-assessment-profile-${hash.toString(36)}`;
+};
 const fmt = (s: number) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -100,11 +106,61 @@ export function CandidatePortal({ token }: { token: string }) {
   const [review, setReview] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [profileReady, setProfileReady] = useState(false);
+  const [profileName, setProfileName] = useState("");
+  const [profilePhoto, setProfilePhoto] = useState("");
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<"saved" | "saving" | "offline">("saved");
   const pending = useRef<Delta>(emptyDelta());
   const inFlight = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const submitted = useRef(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const cameraStream = useRef<MediaStream | null>(null);
+  const localProfileKey = profileStorageKey(token);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(localProfileKey);
+      if (saved) {
+        const profile = JSON.parse(saved) as { name?: unknown; photo?: unknown };
+        if (typeof profile.name === "string" && typeof profile.photo === "string") {
+          setProfileName(profile.name);
+          setProfilePhoto(profile.photo);
+        } else {
+          setProfileError("The saved profile details are invalid. Please enter your name and take a new photo.");
+        }
+      }
+    } catch {
+      setProfileError("Could not read the saved profile from this browser. Please enter your name and take a new photo.");
+    } finally {
+      setProfileReady(true);
+    }
+  }, [localProfileKey]);
+
+  useEffect(() => {
+    if (!profileReady) return;
+    try {
+      window.localStorage.setItem(localProfileKey, JSON.stringify({ name: profileName, photo: profilePhoto }));
+      setProfileError(null);
+    } catch {
+      setProfileError("Could not save your profile in this browser. Free some browser storage and try again.");
+    }
+  }, [localProfileKey, profileName, profilePhoto, profileReady]);
+
+  useEffect(() => {
+    if (!cameraOpen) return;
+    const video = videoRef.current;
+    if (video && cameraStream.current) {
+      video.srcObject = cameraStream.current;
+      void video.play().catch(() => setProfileError("Could not start the camera preview. Check your browser's camera permission."));
+    }
+    return () => {
+      cameraStream.current?.getTracks().forEach((track) => track.stop());
+      cameraStream.current = null;
+    };
+  }, [cameraOpen]);
 
   const sync = (serverNow: string) => setOffset(new Date(serverNow).getTime() - Date.now());
 
@@ -259,12 +315,56 @@ export function CandidatePortal({ token }: { token: string }) {
   }, [phase, deadline, remaining, doSubmit]);
 
   const start = async () => {
+    if (!profileName.trim() || !profilePhoto) {
+      setPhase("welcome");
+      setProfileError("Enter your name and capture a profile photo before starting.");
+      return;
+    }
     setStarting(true);
     const r = await call<Overview>("/start", { method: "POST" });
     setStarting(false);
     if (!r.ok) return fail(r);
     setOv(r.data);
     await loadQuestions();
+  };
+
+  const openCamera = async () => {
+    setProfileError(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setProfileError("Camera capture is not available in this browser. Use a secure browser context and allow camera access.");
+      return;
+    }
+    try {
+      cameraStream.current = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
+      setCameraOpen(true);
+    } catch (e) {
+      setProfileError(e instanceof Error ? `Could not access the camera: ${e.message}` : "Could not access the camera. Check your browser's camera permission.");
+    }
+  };
+
+  const capturePhoto = () => {
+    const video = videoRef.current;
+    if (!video?.videoWidth || !video.videoHeight) {
+      setProfileError("The camera is not ready yet. Wait for the preview and try again.");
+      return;
+    }
+    try {
+      const scale = Math.min(1, 512 / Math.max(video.videoWidth, video.videoHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(video.videoWidth * scale);
+      canvas.height = Math.round(video.videoHeight * scale);
+      const context = canvas.getContext("2d");
+      if (!context) {
+        setProfileError("Could not capture the photo. Please try again.");
+        return;
+      }
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      setProfilePhoto(canvas.toDataURL("image/jpeg", 0.82));
+      setCameraOpen(false);
+      setProfileError(null);
+    } catch {
+      setProfileError("Could not capture the photo. Check available browser storage and try again.");
+    }
   };
 
   /* ------------------------------ screens ------------------------------ */
@@ -292,7 +392,7 @@ export function CandidatePortal({ token }: { token: string }) {
           <CheckCircle2 className="mx-auto size-12 text-success" />
           <h1 className="mt-4 text-xl font-semibold">Assessment submitted</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Thank you, {ov.candidateFirstName}. Your responses for {ov.assessmentName} were recorded{ov.attempt.submittedAt ? ` on ${when(ov.attempt.submittedAt)}` : ""}.
+            Thank you, {profileName.trim() || ov.candidateFirstName}. Your responses for {ov.assessmentName} were recorded{ov.attempt.submittedAt ? ` on ${when(ov.attempt.submittedAt)}` : ""}.
           </p>
           {ov.attempt.status === "Auto Submitted" && <p className="mt-2 text-sm text-muted-foreground">The time limit was reached, so your saved answers were submitted automatically.</p>}
           <p className="mt-4 text-sm">The recruiter will review your assessment and contact you about next steps.</p>
@@ -305,7 +405,7 @@ export function CandidatePortal({ token }: { token: string }) {
     return (
       <Shell>
         <div className="rounded-2xl border bg-card p-8 shadow-card">
-          <p className="text-sm text-muted-foreground">Hi {ov.candidateFirstName},</p>
+          <p className="text-sm text-muted-foreground">Hi {profileName.trim() || ov.candidateFirstName},</p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">Welcome to your assessment</h1>
           <p className="mt-2 text-sm text-muted-foreground">
             You&apos;ve been invited to the <b className="text-foreground">{ov.assessmentName}</b> for the <b className="text-foreground">{ov.jobTitle}</b> role. No account or login is needed.
@@ -323,7 +423,46 @@ export function CandidatePortal({ token }: { token: string }) {
             ))}
           </div>
           <p className="mt-4 text-xs text-muted-foreground">Link valid until {when(ov.expiresAt)}.</p>
-          <Button className="mt-6 w-full" onClick={() => setPhase("instructions")}>
+          <div className="mt-6 space-y-3">
+            <label htmlFor="candidate-profile-name" className="block text-sm font-medium">Your full name</label>
+            <input
+              id="candidate-profile-name"
+              value={profileName}
+              onChange={(e) => setProfileName(e.target.value)}
+              autoComplete="name"
+              maxLength={120}
+              placeholder="Enter your name"
+              className="h-10 w-full rounded-lg border bg-background px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
+            />
+            <div className="rounded-xl border p-4">
+              <p className="mb-3 text-sm font-medium">Profile photo</p>
+              {cameraOpen ? (
+                <div className="space-y-3">
+                  <video ref={videoRef} autoPlay muted playsInline className="aspect-video w-full rounded-lg bg-muted object-cover" aria-label="Camera preview" />
+                  <div className="flex gap-2">
+                    <Button onClick={capturePhoto}><Camera className="size-4" /> Capture photo</Button>
+                    <Button variant="outline" onClick={() => setCameraOpen(false)}>Cancel</Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center gap-4">
+                  {profilePhoto ? (
+                    <Image src={profilePhoto} alt="Captured profile photo" width={80} height={80} unoptimized className="size-20 rounded-full border object-cover" />
+                  ) : (
+                    <div className="grid size-20 place-items-center rounded-full bg-muted text-muted-foreground">
+                      <Camera className="size-6" />
+                    </div>
+                  )}
+                  <Button variant="outline" onClick={openCamera}>
+                    <Camera className="size-4" /> {profilePhoto ? "Retake photo" : "Open camera"}
+                  </Button>
+                </div>
+              )}
+              <p className="mt-3 text-xs text-muted-foreground">Your name and photo are saved in this browser only; they are not uploaded to the server.</p>
+            </div>
+            {profileError && <p role="alert" className="text-sm text-destructive">{profileError}</p>}
+          </div>
+          <Button className="mt-6 w-full" disabled={!profileReady || !profileName.trim() || !profilePhoto || cameraOpen} onClick={() => setPhase("instructions")}>
             Continue <ArrowRight className="size-4" />
           </Button>
         </div>
@@ -368,7 +507,7 @@ export function CandidatePortal({ token }: { token: string }) {
             <Button variant="outline" onClick={() => setPhase("welcome")}>
               <ArrowLeft className="size-4" /> Back
             </Button>
-            <Button className="flex-1" disabled={!consent || starting} onClick={start}>
+            <Button className="flex-1" disabled={!consent || starting || !profileName.trim() || !profilePhoto} onClick={start}>
               {starting ? <Loader2 className="size-4 animate-spin" /> : <PlayCircle className="size-4" />} Start assessment
             </Button>
           </div>
