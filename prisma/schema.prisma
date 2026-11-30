@@ -58,6 +58,8 @@ model Job {
   skills               String[]
   optionalSkills       String[]
   assessmentCategories String[]
+  /// custom question count per category, e.g. {"Aptitude":5,"Reasoning":5,"Technical":5,"Coding":2}
+  assessmentCounts     Json     @default("{}")
   workflow             Json     @default("[]")
   createdById          String?
   createdBy            User?    @relation("JobCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
@@ -207,6 +209,8 @@ model Assessment {
   job           Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
   categories    String[]
   questionCount Int
+  /// requested count per category used to generate the questions
+  counts        Json     @default("{}")
   duration      Int
   passScore     Int      @default(70)
   status        String   @default("Draft") // Active | Draft | Closed

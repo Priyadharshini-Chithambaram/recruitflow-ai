@@ -1,5 +1,6 @@
 // Mock question datasets + SIMULATED "AI" assessment generation.
 // Generation is deterministic (seeded by assessment id) and uses only local datasets — no AI API is called.
+import { department } from "@/lib/departments";
 import { hash, hasSkill, skillMatches } from "./logic";
 import type { AssessmentCategory, Challenge, Difficulty, Job, Question } from "./types";
 
@@ -295,8 +296,9 @@ export function bankQuestions(): Question[] {
 /* ------------------------------------------------------------------ */
 /* Simulated AI generation                                              */
 /* ------------------------------------------------------------------ */
-export function codingSupported(job: Job) {
-  return job.department === "Engineering";
+/** Coding challenges apply only to departments where coding is part of the role (see lib/departments.ts). */
+export function codingSupported(job: Pick<Job, "department">) {
+  return department(job.department).coding;
 }
 
 export function pickChallenges(job: Job, challenges: Challenge[], n = 2): string[] {

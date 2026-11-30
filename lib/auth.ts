@@ -3,16 +3,12 @@
 // cookie; role checks are enforced on the server (middleware + every API route).
 // Candidates never sign in — they use one-time invitation links.
 import { signIn, signOut } from "next-auth/react";
-import { seedUsers } from "@/lib/mock/seed";
 import type { Role, User } from "@/lib/mock/types";
 
 export type { Role };
 
-/**
- * Seeded staff accounts, shown on the sign-in page as quick-fill shortcuts in development only.
- * They still require the password (SEED_DEFAULT_PASSWORD) — nothing is bypassed.
- */
-export const demoAccounts: User[] = process.env.NEXT_PUBLIC_SHOW_DEMO_ACCOUNTS === "1" ? seedUsers : [];
+/** Quick-fill sign-in shortcuts. Empty: there are no demo accounts. */
+export const demoAccounts: User[] = [];
 
 export type LoginResult = { ok: true } | { ok: false; error: string };
 

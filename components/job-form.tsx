@@ -11,23 +11,30 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Field, FilterSelect, PageHeader, Panel, SimBadge } from "@/components/ui-kit";
+import { Field, FilterSelect, PageHeader, Panel } from "@/components/ui-kit";
 import { SkillPicker } from "@/components/skill-picker";
 import { stageTypes, workflowTemplates } from "@/lib/mock/seed";
 import { jobActions } from "@/lib/mock/store";
 import { allocate } from "@/lib/mock/question-bank";
-import { ASSESSMENT_QUESTION_COUNT } from "@/lib/mock/logic";
+import { COUNT_LIMITS, DEFAULT_DEPARTMENT, DEPARTMENT_NAMES, categoriesFor, categoryLabel, countsError, defaultCounts, department, normalizeCounts, totalCount, type CategoryCounts } from "@/lib/departments";
 import type { AssessmentCategory, Job, StageCfg } from "@/lib/mock/types";
 import { cn } from "@/lib/utils";
 
 const steps = ["Basic information", "Description & requirements", "Assessment & workflow", "Review & publish"];
 const toOpts = (a: string[]) => a.map((v) => ({ value: v, label: v }));
-const CATS: { id: AssessmentCategory; desc: string }[] = [
-  { id: "Aptitude", desc: "Quantitative aptitude (percentages, ratios, speed, interest…)" },
-  { id: "Reasoning", desc: "Logical & verbal reasoning (series, coding-decoding, syllogisms…)" },
-  { id: "Technical", desc: "Questions generated from the job's required skills" },
-  { id: "Coding", desc: "2 coding challenges matched to the job's skills (Engineering only)" },
-];
+const CAT_DESC: Record<AssessmentCategory, (domain: string) => string> = {
+  Aptitude: () => "Quantitative aptitude (percentages, ratios, speed, interest…)",
+  Reasoning: () => "Logical & verbal reasoning (series, coding-decoding, syllogisms…)",
+  Technical: (d) => (d === "Technical" ? "Technical questions generated from the job's required skills" : `${d} questions generated from the job's required skills`),
+  Coding: () => "Coding challenges matched to the job's skills (number of challenges)",
+};
+
+/** Initial counts for an existing job: saved counts, else its categories split across 40. */
+function initialCounts(job: Job | undefined, dept: string): CategoryCounts {
+  if (job?.assessmentCounts && Object.keys(job.assessmentCounts).length) return normalizeCounts(job.assessmentCounts, dept);
+  if (job) return normalizeCounts(allocate(job.assessmentCategories, 40, job.assessmentCategories.includes("Coding") ? 2 : 0), dept);
+  return defaultCounts(dept);
+}
 
 type Errors = Partial<Record<string, string>>;
 
@@ -37,7 +44,7 @@ export function JobForm({ job }: { job?: Job }) {
   const [errors, setErrors] = useState<Errors>({});
   const [f, setF] = useState({
     title: job?.title ?? "",
-    department: job?.department ?? "Engineering",
+    department: job ? department(job.department).name : DEFAULT_DEPARTMENT,
     type: job?.type ?? "Full-time",
     location: job?.location ?? "",
     vacancies: String(job?.vacancies ?? 1),
@@ -46,15 +53,22 @@ export function JobForm({ job }: { job?: Job }) {
     salary: job?.salary ?? "",
     summary: job?.summary ?? "",
     responsibilities: (job?.responsibilities ?? []).join("\n"),
-    education: job?.education ?? "B.E./B.Tech in CS or equivalent",
+    education: job?.education ?? "",
   });
   const [skills, setSkills] = useState<string[]>(job?.skills ?? []);
   const [optional, setOptional] = useState<string[]>(job?.optionalSkills ?? []);
-  const [cats, setCats] = useState<AssessmentCategory[]>(job?.assessmentCategories ?? ["Aptitude", "Reasoning", "Technical", "Coding"]);
+  const [counts, setCounts] = useState<CategoryCounts>(() => initialCounts(job, job ? department(job.department).name : DEFAULT_DEPARTMENT));
   const [stages, setStages] = useState<StageCfg[]>(job?.workflow ?? workflowTemplates["Software Developer"] ?? []);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
-  const codingAllowed = f.department === "Engineering";
-  const effectiveCats = cats.filter((c) => c !== "Coding" || codingAllowed);
+  const dept = department(f.department);
+  const allowedCats = categoriesFor(f.department);
+  const effective = normalizeCounts(counts, f.department);
+  const effectiveCats = allowedCats.filter((c) => (effective[c] ?? 0) > 0);
+  const label = (c: AssessmentCategory) => categoryLabel(c, f.department);
+  const changeDepartment = (v: string) => {
+    setF({ ...f, department: v, education: f.education });
+    setCounts(defaultCounts(v)); // a department brings its own categories (e.g. no Coding for HR)
+  };
 
   const validate = (s: number) => {
     const e: Errors = {};
@@ -71,7 +85,8 @@ export function JobForm({ job }: { job?: Job }) {
       if (!f.education.trim()) e.education = "Education requirement is required";
     }
     if (s === 2) {
-      if (!effectiveCats.some((c) => c !== "Coding")) e.cats = "Select at least one objective category (Aptitude, Reasoning or Technical)";
+      const msg = countsError(counts, f.department);
+      if (msg) e.cats = msg;
       if (stages.length === 0) e.stages = "Add at least one workflow stage";
     }
     setErrors(e);
@@ -111,6 +126,7 @@ export function JobForm({ job }: { job?: Job }) {
       skills,
       optionalSkills: optional,
       assessmentCategories: effectiveCats,
+      assessmentCounts: effective,
       workflow: stages,
     };
     setSaving(true);
@@ -121,8 +137,8 @@ export function JobForm({ job }: { job?: Job }) {
         router.push(`/hr/jobs/${job.id}`);
       } else {
         const created = await jobActions.create(input);
-        toast.success(status === "Active" ? `${created.title} published` : "Saved as draft");
-        router.push(`/hr/jobs/${created.id}`);
+        toast.success(status === "Active" ? `${created.title} published` : `${created.title} saved as draft`);
+        router.push("/hr/jobs");
       }
     } catch (e) {
       toast.error(errorMessage(e));
@@ -130,7 +146,7 @@ export function JobForm({ job }: { job?: Job }) {
       setSaving(false);
     }
   };
-  const alloc = allocate(effectiveCats, ASSESSMENT_QUESTION_COUNT, effectiveCats.includes("Coding") ? 2 : 0);
+  const total = totalCount(effective);
 
   return (
     <>
@@ -159,7 +175,7 @@ export function JobForm({ job }: { job?: Job }) {
               <Input value={f.title} onChange={set("title")} placeholder="e.g. Senior React Developer" />
             </Field>
             <Field label="Department">
-              <FilterSelect value={f.department} onChange={(v) => setF({ ...f, department: v })} options={toOpts(["Engineering", "Design", "Product", "People", "Sales"])} />
+              <FilterSelect value={f.department} onChange={changeDepartment} options={toOpts(DEPARTMENT_NAMES)} />
             </Field>
             <Field label="Employment type">
               <FilterSelect value={f.type} onChange={(v) => setF({ ...f, type: v })} options={toOpts(["Full-time", "Part-time", "Contract", "Internship"])} />
@@ -199,15 +215,15 @@ export function JobForm({ job }: { job?: Job }) {
             <div className="grid gap-4">
               <div className="space-y-1.5">
                 <p className="text-sm font-medium">Required skills *</p>
-                <SkillPicker value={skills} onChange={setSkills} exclude={optional} />
+                <SkillPicker value={skills} onChange={setSkills} exclude={optional} suggestions={dept.skills} placeholder="Add a skill or pick a suggestion" />
                 {errors.skills && <p className="text-xs text-destructive">{errors.skills}</p>}
               </div>
               <div className="space-y-1.5">
                 <p className="text-sm font-medium">Nice-to-have skills</p>
-                <SkillPicker value={optional} onChange={setOptional} exclude={skills} placeholder="Add an optional skill" />
+                <SkillPicker value={optional} onChange={setOptional} exclude={skills} suggestions={dept.optionalSkills} placeholder="Add an optional skill" />
               </div>
               <Field label="Education requirement *" error={errors.education}>
-                <Input value={f.education} onChange={set("education")} />
+                <Input value={f.education} onChange={set("education")} placeholder={dept.educationPlaceholder} />
               </Field>
               <p className="rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
                 Screening weights: required skills 60% · experience fit ({f.minExp}–{f.maxExp} yrs) 25% · education 15% · up to +5 for nice-to-have skills. Candidates scoring ≥ 70% become eligible for assessment.
@@ -219,27 +235,44 @@ export function JobForm({ job }: { job?: Job }) {
 
       {step === 2 && (
         <div className="space-y-6">
-          <Panel title="Assessment categories" action={<SimBadge label="AI generation simulated" />}>
+          <Panel title="Assessment categories" action={<span className="font-mono text-xs text-muted-foreground">{total} items</span>}>
             <p className="mb-3 text-sm text-muted-foreground">
-              Pick categories — the {ASSESSMENT_QUESTION_COUNT}-question assessment is generated from the job description. HR does not write individual questions.
+              Choose the categories for <b className="text-foreground">{f.department}</b> and how many questions each gets. The AI writes the questions from the job description; HR does not write them.
+              {!dept.coding && " Coding doesn't apply to this department."}
             </p>
             <div className="grid gap-2 sm:grid-cols-2">
-              {CATS.map((c) => {
-                const disabled = c.id === "Coding" && !codingAllowed;
-                const checked = cats.includes(c.id) && !disabled;
+              {allowedCats.map((c) => {
+                const n = effective[c] ?? 0;
+                const checked = n > 0;
+                const max = c === "Coding" ? COUNT_LIMITS.coding : COUNT_LIMITS.mcqPerCategory;
                 return (
-                  <label key={c.id} className={cn("flex items-start gap-3 rounded-lg border p-3", checked && "border-primary/40 bg-accent/40", disabled && "opacity-60")}>
-                    <Checkbox checked={checked} disabled={disabled} onCheckedChange={(v) => setCats(v ? [...cats, c.id] : cats.filter((x) => x !== c.id))} className="mt-0.5" />
-                    <span>
-                      <span className="text-sm font-medium">
-                        {c.id} {checked && <span className="font-mono text-xs text-muted-foreground">· {alloc[c.id] ?? 0} questions</span>}
-                      </span>
-                      <span className="block text-xs text-muted-foreground">{disabled ? "Coding challenges are available for Engineering roles only." : c.desc}</span>
+                  <div key={c} className={cn("flex items-start gap-3 rounded-lg border p-3", checked && "border-primary/40 bg-accent/40")}>
+                    <Checkbox
+                      checked={checked}
+                      onCheckedChange={(v) => setCounts({ ...counts, [c]: v ? (defaultCounts(f.department)[c] ?? 5) : 0 })}
+                      className="mt-0.5"
+                      aria-label={`Include ${label(c)}`}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-medium">{label(c)}</span>
+                      <span className="block text-xs text-muted-foreground">{CAT_DESC[c](dept.domainLabel)}</span>
                     </span>
-                  </label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={max}
+                      value={n}
+                      onChange={(e) => setCounts({ ...counts, [c]: Math.max(0, Math.min(max, Math.floor(Number(e.target.value) || 0))) })}
+                      className="h-8 w-16 shrink-0 text-center font-mono"
+                      aria-label={`${label(c)} — number of ${c === "Coding" ? "challenges" : "questions"}`}
+                    />
+                  </div>
                 );
               })}
             </div>
+            <p className="mt-2 text-xs text-muted-foreground">
+              Up to {COUNT_LIMITS.mcqPerCategory} questions per category and {COUNT_LIMITS.totalMcq} multiple-choice questions in total{dept.coding ? `; Coding is the number of coding challenges (max ${COUNT_LIMITS.coding})` : ""}.
+            </p>
             {errors.cats && <p className="mt-2 text-sm text-destructive">{errors.cats}</p>}
           </Panel>
 
@@ -313,7 +346,7 @@ export function JobForm({ job }: { job?: Job }) {
                 ["Vacancies", f.vacancies],
                 ["Experience", `${f.minExp}–${f.maxExp} yrs`],
                 ["Salary", f.salary || "—"],
-                ["Education", f.education],
+                ["Education", f.education || "—"],
               ].map(([k, v]) => (
                 <div key={k}>
                   <dt className="text-xs text-muted-foreground">{k}</dt>
@@ -334,14 +367,14 @@ export function JobForm({ job }: { job?: Job }) {
             </div>
           </Panel>
           <div className="space-y-6">
-            <Panel title="Assessment plan" action={<SimBadge />}>
+            <Panel title="Assessment plan">
               <p className="flex items-center gap-2 text-sm">
-                <Sparkles className="size-4 text-primary" /> {ASSESSMENT_QUESTION_COUNT} questions · 60 min · pass mark 70%
+                <Sparkles className="size-4 text-primary" /> {total} items · 60 min · pass mark 70%
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
                 {effectiveCats.map((c) => (
                   <span key={c} className="rounded-md border px-2 py-1 text-xs">
-                    {c} <span className="font-mono text-muted-foreground">{alloc[c]}</span>
+                    {label(c)} <span className="font-mono text-muted-foreground">{effective[c]}</span>
                   </span>
                 ))}
               </div>

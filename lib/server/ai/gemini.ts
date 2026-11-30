@@ -4,7 +4,7 @@ import "server-only";
 // Key: GEMINI_API_KEY, GOOGLE_API_KEY or GOOGLE_API (the name used in this project's .env).
 const apiKey = () => process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GOOGLE_API || "";
 
-export const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+export const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
 
 export function geminiConfigured(): boolean {
   return apiKey().length > 0;

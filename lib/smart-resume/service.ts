@@ -12,16 +12,27 @@ import {
   type StoredResumeFile,
   type QuickUploadJob,
 } from "./types";
-import { mockResumePresets } from "./mock-resumes";
 
-// Extraction runs on the server with Claude (see lib/server/services/resume-extract.ts). Sample presets
-// (mock-resumes.ts) remain only as clearly-labelled demo data.
+// Extraction runs on the server with the configured AI provider (see lib/server/services/resume-extract.ts).
 
-async function extractOnServer(file: File): Promise<ExtractedResume> {
+/** Thrown when the server's pre-AI check finds the resume's email / mobile / file on an existing candidate. */
+export class ResumeDuplicateError extends Error {
+  constructor(
+    message: string,
+    public duplicate: DuplicateRecord,
+  ) {
+    super(message);
+  }
+}
+
+async function extractOnServer(file: File, opts: { allowPhoneMatch?: boolean } = {}): Promise<ExtractedResume> {
   const form = new FormData();
   form.append("file", file, file.name);
+  if (opts.allowPhoneMatch) form.append("allowPhoneMatch", "1");
   const res = await fetch("/api/resumes/extract", { method: "POST", body: form, credentials: "same-origin", cache: "no-store" });
   const body = await res.json().catch(() => null);
+  const dup = body?.details?.duplicates?.[0] as DuplicateMatch | undefined;
+  if (res.status === 409 && dup) throw new ResumeDuplicateError(body.error, toDuplicateRecord(dup));
   if (!res.ok) throw new Error(body?.error ?? `Extraction failed (${res.status})`);
   const parsed = ExtractedResumeSchema.safeParse(body?.data);
   if (!parsed.success) throw new Error("The server returned resume data in an unexpected format.");
@@ -60,6 +71,25 @@ const uploadedFiles = new WeakMap<File, StoredResumeFile>();
 
 // Background quick-upload jobs (session-only queue)
 const quickUploadQueue: QuickUploadJob[] = [];
+/** original file per queued job, kept in memory so a failed job can be retried */
+const quickFiles = new Map<string, File | { name: string; size: number; type: string }>();
+let quickSeq = 0;
+const quickListeners = new Set<() => void>();
+const notifyQuick = () => quickListeners.forEach((l) => l());
+// at most QUICK_CONCURRENCY resumes are extracted at the same time; the rest wait their turn
+const QUICK_CONCURRENCY = 2;
+const quickPending: (() => Promise<void>)[] = [];
+let quickRunning = 0;
+function pumpQuick() {
+  while (quickRunning < QUICK_CONCURRENCY && quickPending.length) {
+    const run = quickPending.shift()!;
+    quickRunning++;
+    run().finally(() => {
+      quickRunning--;
+      pumpQuick();
+    });
+  }
+}
 
 const toCandidateLike = (e: ExtractedResume) => ({
   skills: e.skills,
@@ -131,31 +161,25 @@ export const smartResumeService = {
 
   /**
    * Resume extraction runs on the server (POST /api/resumes/extract): the PDF goes to Claude directly,
-   * DOCX text is extracted first; the output is schema-validated. Sample presets are demo data only.
+   * DOCX text is extracted first; the output is schema-validated.
    */
   async parseResume(
     file: File | StoredResumeFile | { name: string; size: number; type: string },
-    presetId?: string,
-    simulateFailure?: boolean
-  ): Promise<{ success: boolean; data?: ExtractedResume; error?: string; dependencyNotice?: string }> {
+    _presetId?: string,
+    simulateFailure?: boolean,
+    opts: { allowPhoneMatch?: boolean } = {}
+  ): Promise<{ success: boolean; data?: ExtractedResume; error?: string; dependencyNotice?: string; duplicate?: DuplicateRecord }> {
     if (simulateFailure) {
       return { success: false, error: "Extraction failed (simulated). Please enter details manually." };
-    }
-    const preset = presetId ? mockResumePresets.find((p) => p.id === presetId) : undefined;
-    if (preset) {
-      const parsed = ExtractedResumeSchema.safeParse(preset.data);
-      return parsed.success
-        ? { success: true, data: parsed.data, dependencyNotice: "Sample resume (demo data) — not extracted from a real file." }
-        : { success: false, error: "Sample data failed validation." };
     }
     if (!(typeof File !== "undefined" && file instanceof File)) {
       return { success: false, error: "Select the resume file from your computer to extract it." };
     }
     try {
-      const data = await extractOnServer(file);
+      const data = await extractOnServer(file, opts);
       return { success: true, data };
     } catch (e) {
-      return { success: false, error: errorMessage(e) };
+      return { success: false, error: errorMessage(e), ...(e instanceof ResumeDuplicateError ? { duplicate: e.duplicate } : {}) };
     }
   },
 
@@ -254,88 +278,106 @@ export const smartResumeService = {
     return quickUploadQueue;
   },
 
+  /** Re-render subscribers (the upload page) whenever a queued job changes. */
+  subscribeQuickUpload(fn: () => void): () => void {
+    quickListeners.add(fn);
+    return () => quickListeners.delete(fn);
+  },
+
+  /**
+   * Queue one resume for background extraction → save → screening. Jobs run at most
+   * QUICK_CONCURRENCY at a time (the AI service is rate-limited); progress is pushed to subscribers.
+   */
   createQuickUploadJob(jobId: string, file: File | { name: string; size: number; type: string }): QuickUploadJob {
-    const id = `QU-${String(quickUploadQueue.length + 1).padStart(3, "0")}`;
-    const newJob: QuickUploadJob = {
+    const id = `QU-${String(++quickSeq).padStart(3, "0")}`;
+    const job: QuickUploadJob = {
       id,
       jobId,
       fileName: file.name,
       fileSize: file.size,
       uploadedAt: nowStamp(),
-      extractionStatus: "processing",
+      extractionStatus: "pending",
       matchingStatus: "pending",
-      extractionProgress: 35,
+      extractionProgress: 0,
       matchingProgress: 0,
       verifiedByHr: false,
     };
-    quickUploadQueue.unshift(newJob);
+    quickUploadQueue.unshift(job);
+    quickFiles.set(id, file);
+    quickPending.push(() => this.runQuickUploadJob(job, file));
+    notifyQuick();
+    pumpQuick();
+    return job;
+  },
 
-    setTimeout(() => {
-      newJob.extractionProgress = 85;
-    }, 1200);
-
-    setTimeout(async () => {
-      let extracted: ExtractedResume;
-      try {
-        if (!(typeof File !== "undefined" && file instanceof File)) throw new Error("Select the resume file from your computer.");
-        extracted = await extractOnServer(file);
-      } catch (e) {
-        newJob.extractionStatus = "failed";
-        newJob.matchingStatus = "failed";
-        newJob.errorMessage = errorMessage(e);
-        return;
-      }
-      if (!extracted.fullName || !extracted.email) {
-        newJob.extractionStatus = "failed";
-        newJob.matchingStatus = "failed";
-        newJob.errorMessage = "Name or email could not be extracted — use the standard upload to enter details manually.";
-        return;
-      }
-      newJob.extractionProgress = 100;
-      newJob.extractionStatus = "completed";
-      newJob.matchingStatus = "processing";
-      newJob.matchingProgress = 50;
-      try {
-        const stored = await this.storeResume(file);
-        const cand = await this.saveCandidateAndApplication(extracted, jobId, [], false, stored);
-        if (stored.storageError) newJob.errorMessage = `Saved without the original file: ${stored.storageError}`;
-        newJob.candidateId = cand.id;
-        newJob.candidateName = cand.name;
-        const sc = await screenNewApplication(cand.id, jobId);
-        if (sc.ok) {
-          newJob.matchScore = sc.match.score;
-          newJob.matchingStatus = "completed";
-          newJob.matchingProgress = 100;
-        } else {
-          newJob.matchingStatus = "failed";
-          newJob.errorMessage = `Saved, but screening failed: ${sc.error}`;
-        }
-      } catch (e) {
-        newJob.matchingStatus = "failed";
-        newJob.errorMessage =
+  async runQuickUploadJob(job: QuickUploadJob, file: File | { name: string; size: number; type: string }) {
+    const upd = (p: Partial<QuickUploadJob>) => {
+      Object.assign(job, p);
+      notifyQuick();
+    };
+    upd({ extractionStatus: "processing", extractionProgress: 30 });
+    let extracted: ExtractedResume;
+    try {
+      if (!(typeof File !== "undefined" && file instanceof File)) throw new Error("Select the resume file from your computer.");
+      extracted = await extractOnServer(file);
+    } catch (e) {
+      upd({ extractionStatus: "failed", matchingStatus: "failed", errorMessage: errorMessage(e) });
+      return;
+    }
+    if (!extracted.fullName || !extracted.email) {
+      upd({ extractionStatus: "failed", matchingStatus: "failed", errorMessage: "Name or email could not be extracted — use the standard upload to enter details manually." });
+      return;
+    }
+    upd({ extractionProgress: 100, extractionStatus: "completed", candidateName: extracted.fullName, matchingStatus: "processing", matchingProgress: 50 });
+    try {
+      const stored = await this.storeResume(file);
+      const cand = await this.saveCandidateAndApplication(extracted, job.jobId, [], false, stored);
+      upd({ candidateId: cand.id, candidateName: cand.name, ...(stored.storageError ? { errorMessage: `Saved without the original file: ${stored.storageError}` } : {}) });
+      const sc = await screenNewApplication(cand.id, job.jobId);
+      if (sc.ok) upd({ matchScore: sc.match.score, matchingStatus: "completed", matchingProgress: 100 });
+      else upd({ matchingStatus: "failed", errorMessage: `Saved, but screening failed: ${sc.error}` });
+    } catch (e) {
+      upd({
+        matchingStatus: "failed",
+        errorMessage:
           e instanceof DuplicateCandidateError
             ? `Duplicate of ${e.duplicates[0]?.name} (${e.duplicates[0]?.candidateId}) — open the standard upload to review it.`
             : e instanceof Error
               ? e.message
-              : "Could not save the candidate.";
-      }
-    }, 2800);
-
-    setTimeout(() => {
-      if (newJob.matchingStatus === "processing") {
-        newJob.matchingProgress = 100;
-        newJob.matchingStatus = "completed";
-      }
-    }, 4000);
-
-    return newJob;
+              : "Could not save the candidate.",
+      });
+    }
   },
 
-  retryQuickUploadJob(id: string) {
+  /**
+   * Retry a failed job with the same file. If the candidate was already saved (only screening
+   * failed), screening is re-run instead of creating the candidate again.
+   */
+  retryQuickUploadJob(id: string): { ok: boolean; error?: string } {
     const job = quickUploadQueue.find((q) => q.id === id);
-    if (!job) return;
-    job.extractionStatus = "failed";
-    job.errorMessage = "Automatic retry is not available for this file — use the standard upload to review it manually.";
+    const file = quickFiles.get(id);
+    if (!job) return { ok: false, error: "This upload is no longer in the queue." };
+    if (job.candidateId) {
+      const candidateId = job.candidateId;
+      Object.assign(job, { matchingStatus: "processing", matchingProgress: 50, errorMessage: undefined });
+      notifyQuick();
+      quickPending.push(async () => {
+        const sc = await screenNewApplication(candidateId, job.jobId);
+        Object.assign(job, sc.ok ? { matchScore: sc.match.score, matchingStatus: "completed", matchingProgress: 100 } : { matchingStatus: "failed", errorMessage: `Saved, but screening failed: ${sc.error}` });
+        notifyQuick();
+      });
+      pumpQuick();
+      return { ok: true };
+    }
+    if (!file) return { ok: false, error: "The file is no longer available (the page was reloaded). Select it again to upload." };
+    Object.assign(job, {
+      extractionStatus: "pending", matchingStatus: "pending", extractionProgress: 0, matchingProgress: 0,
+      errorMessage: undefined, candidateName: undefined, matchScore: undefined,
+    });
+    notifyQuick();
+    quickPending.push(() => this.runQuickUploadJob(job, file));
+    pumpQuick();
+    return { ok: true };
   },
 
   /** Interviewers may only open candidates they have an interview with. */

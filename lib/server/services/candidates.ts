@@ -266,13 +266,13 @@ export async function insertApplication(tx: Tx, user: SessionUser, candidateId: 
   try {
     app = await tx.application.create({
       data: { candidateId, jobId, stage: "Applied", status: "New", history: { create: firstEvent(user) } },
-      include: { history: true },
+      include: { history: true, candidate: { select: { name: true } } },
     });
   } catch (e) {
     if (isUniqueViolation(e)) throw new ApiError(409, `This candidate already has an application for ${job.title}.`);
     throw e;
   }
-  await audit(tx, user, "Application created", `${candidateId} · ${job.title}`, { candidateId, applicationId: app.id, ip });
+  await audit(tx, user, "Added candidate to role", `${app.candidate.name} · ${job.title}`, { candidateId, applicationId: app.id, ip });
   return app;
 }
 
@@ -329,9 +329,9 @@ export async function createCandidate(
         const appId = c.applications[0].id;
         await tx.auditLog.createMany({
           data: [
-            { actorId: user.id, actor: user.name, action: input.resume.aiExtracted ? "Smart resume upload" : "Added candidate", target: c.name, candidateId: c.id, ip: ip ?? null },
+            { actorId: user.id, actor: user.name, action: input.resume.aiExtracted ? "Uploaded resume" : "Added candidate", target: `${c.name} · ${job.title}`, candidateId: c.id, ip: ip ?? null },
             ...(confirmNotDuplicate ? [{ actorId: user.id, actor: user.name, action: "Duplicate warning overridden", target: `${c.name}: HR confirmed a different person`, candidateId: c.id, ip: ip ?? null }] : []),
-            { actorId: user.id, actor: user.name, action: "Application created", target: `${c.id} · ${job.title}`, candidateId: c.id, applicationId: appId, ip: ip ?? null },
+            { actorId: user.id, actor: user.name, action: "Added candidate to role", target: `${c.name} · ${job.title}`, candidateId: c.id, applicationId: appId, ip: ip ?? null },
           ],
         });
         return c.id;

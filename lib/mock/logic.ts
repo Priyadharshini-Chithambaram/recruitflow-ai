@@ -21,13 +21,14 @@ export const SKILL_CONFIDENCE_THRESHOLD = 80; // < 80% → potential exaggeratio
 export const ASSESSMENT_QUESTION_COUNT = 40;
 
 /* ------------------------------------------------------------------ */
-/* Demo clock — the whole dataset lives around this date               */
+/* Clock — today's local date (name kept for existing imports)        */
 /* ------------------------------------------------------------------ */
-export const DEMO_TODAY = "2026-10-30";
 export const pad = (n: number) => String(n).padStart(2, "0");
+const localISO = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const DEMO_TODAY = localISO(new Date());
 export const nowStamp = () => {
   const d = new Date();
-  return `${DEMO_TODAY} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${localISO(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 export const addDaysISO = (iso: string, days: number) => {
   const d = new Date(`${iso.slice(0, 10)}T00:00:00`);

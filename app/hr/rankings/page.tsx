@@ -12,7 +12,7 @@ import { ASSESSMENT_PASS, SCREENING_THRESHOLD, SKILL_CONFIDENCE_THRESHOLD, compo
 
 export default function RankingsPage() {
   const db = useDb();
-  const jobsWithResults = db.jobs.filter((j) => db.results.some((r) => db.applications.find((a) => a.id === r.applicationId)?.jobId === j.id));
+  const jobsWithResults = db.jobs.filter((j) => db.results.some((r) => r.passed && db.applications.find((a) => a.id === r.applicationId)?.jobId === j.id));
   const [jobId, setJobId] = useState(jobsWithResults[0]?.id ?? db.jobs[0]?.id ?? "");
   const [flagOnly, setFlagOnly] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
@@ -26,21 +26,24 @@ export default function RankingsPage() {
       .map((a) => {
         const c = sel.candidate(db, a.candidateId);
         const r = sel.resultFor(db, a.id);
-        if (!c || !r) return null;
+        // Stage 4 only ranks candidates who cleared screening and the assessment (>= 70%) and are still in the process.
+        if (!c || !r || !r.passed || a.stage === "Rejected") return null;
         const sv = validateSkills(c, job, r);
-        return { app: a, c, r, sv, composite: compositeScore(a.match, r.overall, sv.overall) };
+        // overall confidence below 80% → "potential skill exaggeration" flag; the candidate continues (never auto-rejected)
+        const exaggeration = sv.overall < SKILL_CONFIDENCE_THRESHOLD;
+        return { app: a, c, r, sv, exaggeration, composite: compositeScore(a.match, r.overall, sv.overall) };
       })
       .filter((x): x is NonNullable<typeof x> => Boolean(x))
       .sort((a, b) => b.composite - a.composite);
   }, [db, job]);
-  const shown = rows.filter((r) => !flagOnly || r.sv.flagged.length);
+  const shown = rows.filter((r) => !flagOnly || r.exaggeration || r.sv.flagged.length);
   const cmp = rows.filter((r) => picked.includes(r.app.id));
 
   return (
     <>
       <PageHeader
         title="Skill validation & ranking"
-        description={`Confidence compares resume claims with assessment evidence. Below ${SKILL_CONFIDENCE_THRESHOLD}% raises a "potential exaggeration" flag — flags never auto-reject.`}
+        description={`Candidates who passed the assessment (≥ ${ASSESSMENT_PASS}%). Skill confidence combines resume evidence with assessment scores; below ${SKILL_CONFIDENCE_THRESHOLD}% raises a "potential skill exaggeration" flag for the interviewer. Flags never auto-reject.`}
         actions={
           <>
             <FilterSelect value={jobId} onChange={(v) => (setJobId(v), setPicked([]))} options={db.jobs.map((j) => ({ value: j.id, label: j.title }))} className="w-52" />
@@ -58,7 +61,7 @@ export default function RankingsPage() {
         <SimBadge />
       </div>
       {shown.length === 0 ? (
-        <EmptyState text={rows.length ? "No flagged candidates for this job." : "No assessment results for this job yet."} />
+        <EmptyState text={rows.length ? "No flagged candidates for this job." : "No candidates have passed the assessment for this job yet."} />
       ) : (
         <div className="overflow-hidden rounded-xl border bg-card shadow-card">
           <div className="overflow-x-auto">
@@ -107,9 +110,13 @@ export default function RankingsPage() {
                     </td>
                     <td className="px-3 py-3 font-mono text-base font-semibold">{row.composite}</td>
                     <td className="px-3 py-3">
-                      {row.sv.flagged.length ? (
-                        <span className="inline-flex items-center gap-1 text-xs text-warning-foreground">
-                          <AlertTriangle className="size-3.5 text-warning" /> {row.sv.flagged.join(", ")}
+                      {row.exaggeration || row.sv.flagged.length ? (
+                        <span className="inline-flex items-start gap-1 text-xs text-warning-foreground">
+                          <AlertTriangle className="mt-px size-3.5 shrink-0 text-warning" />
+                          <span>
+                            {row.exaggeration && <span className="block font-medium">Potential skill exaggeration</span>}
+                            {row.sv.flagged.length > 0 && <span className="block">{row.sv.flagged.join(", ")}</span>}
+                          </span>
                         </span>
                       ) : (
                         <span className="text-xs text-muted-foreground">—</span>

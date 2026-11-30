@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -36,9 +36,8 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Field, FilterSelect, PageHeader, Panel, StatusBadge } from "@/components/ui-kit";
 import { jobService } from "@/lib/mock/services";
 import { smartResumeService, toDuplicateRecord, screenNewApplication } from "@/lib/smart-resume/service";
-import { DuplicateCandidateError, candidateActions } from "@/lib/mock/store";
+import { DuplicateCandidateError, actorName, candidateActions } from "@/lib/mock/store";
 import { errorMessage } from "@/lib/api-client";
-import { mockResumePresets } from "@/lib/smart-resume/mock-resumes";
 import { ExtractedResumeSchema } from "@/lib/smart-resume/types";
 import type {
   ExtractedResume,
@@ -88,6 +87,23 @@ export default function SmartResumeUploadPage() {
 
   // Quick upload queue state
   const [quickQueue, setQuickQueue] = useState<QuickUploadJob[]>(smartResumeService.getQuickUploadQueue());
+  const [bulkFiles, setBulkFiles] = useState<File[]>([]);
+  useEffect(() => smartResumeService.subscribeQuickUpload(() => setQuickQueue([...smartResumeService.getQuickUploadQueue()])), []);
+
+  /** Bulk mode: validate every chosen/dropped file, keep the valid ones (no duplicates by name + size). */
+  const addBulkFiles = (list: FileList | File[] | null | undefined) => {
+    const files = Array.from(list ?? []);
+    if (!files.length) return;
+    const bad: string[] = [];
+    const good = files.filter((f) => {
+      const v = smartResumeService.validateFile(f);
+      if (!v.valid) bad.push(`${f.name}: ${v.error}`);
+      return v.valid;
+    });
+    setBulkFiles((cur) => [...cur, ...good.filter((f) => !cur.some((c) => c.name === f.name && c.size === f.size))]);
+    setFileError(bad.length ? `${bad.length} file(s) skipped — ${bad.join("; ")}` : null);
+    if (bad.length) toast.error(`${bad.length} file(s) skipped (only PDF/DOCX up to 5 MB).`);
+  };
 
   // Handle file drop/selection
   const handleFileChange = (file: File | { name: string; size: number; type: string }) => {
@@ -108,25 +124,13 @@ export default function SmartResumeUploadPage() {
     setAuditCorrections([]);
   };
 
-  // Load a sample mock preset for testing
-  const loadPreset = (presetId: string) => {
-    const preset = mockResumePresets.find((p) => p.id === presetId);
-    if (!preset) return;
-
-    const fakeFile = {
-      name: preset.fileName,
-      size: 1024 * 1024 * 1.5,
-      type: "application/pdf",
-    };
-    handleFileChange(fakeFile);
-    startParsing(fakeFile, preset.id);
-  };
-
   // Trigger simulated parsing
+  const [precheckDuplicate, setPrecheckDuplicate] = useState(false);
   const startParsing = async (
     fileToParse = selectedFile,
     presetId?: string,
-    simulateFailure = false
+    simulateFailure = false,
+    allowPhoneMatch = false
   ) => {
     if (!fileToParse) {
       toast.error("Please upload a file first");
@@ -152,9 +156,18 @@ export default function SmartResumeUploadPage() {
       setParseProgress(95);
       setParsingStep("Validating structured schema with Zod & evaluating field confidence...");
 
-      const res = await smartResumeService.parseResume(fileToParse, presetId, simulateFailure);
+      const res = await smartResumeService.parseResume(fileToParse, presetId, simulateFailure, { allowPhoneMatch });
       setIsParsing(false);
 
+      if (res.duplicate) {
+        // stopped by the pre-AI duplicate check (email / mobile / identical file found in the resume text)
+        setParseError(res.error ?? "Duplicate resume");
+        setDuplicateMatch(res.duplicate);
+        setPrecheckDuplicate(true);
+        setShowDuplicateDialog(true);
+        toast.error(res.error ?? "Duplicate resume");
+        return;
+      }
       if (!res.success || !res.data) {
         setParseError(res.error ?? "Extraction failed");
         toast.error("AI parsing failed: " + (res.error ?? ""));
@@ -200,7 +213,7 @@ export default function SmartResumeUploadPage() {
             fieldLabel,
             originalValue: origStr,
             correctedValue: newStr,
-            correctedBy: "Anjali Rao (HR)",
+            correctedBy: `${actorName()} (HR)`,
             correctedAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           },
         ];
@@ -264,17 +277,14 @@ export default function SmartResumeUploadPage() {
 
   // Handle Quick Upload Mode
   const handleQuickUploadSubmit = () => {
-    if (!selectedFile || !currentJob) {
-      toast.error("Please select a file and active job opening.");
+    if (!bulkFiles.length || !currentJob) {
+      toast.error("Select one or more resumes and an active job opening.");
       return;
     }
-
-    const job = smartResumeService.createQuickUploadJob(currentJob.id, selectedFile);
-    setQuickQueue(smartResumeService.getQuickUploadQueue());
-    toast.success(`Queued "${selectedFile.name}" for background extraction & matching.`);
-
-    // Reset file input for next upload
-    setSelectedFile(null);
+    bulkFiles.forEach((f) => smartResumeService.createQuickUploadJob(currentJob.id, f));
+    toast.success(`Queued ${bulkFiles.length} resume(s) for ${currentJob.title} — they are processed two at a time.`);
+    setBulkFiles([]);
+    setFileError(null);
   };
 
   // Helper for confidence badge styling
@@ -395,68 +405,16 @@ export default function SmartResumeUploadPage() {
       <Panel
         title={uploadMode === "standard" ? "2. Upload Candidate Resume" : "2. Instant Batch / Quick Upload"}
         action={
-          <span className="text-xs text-muted-foreground">Supported: PDF, DOCX (Max 10 MB)</span>
+          <span className="text-xs text-muted-foreground">Supported: PDF, DOCX (max 5 MB{uploadMode === "quick" ? " each, multiple files" : ""})</span>
         }
       >
         <div className="space-y-4">
-          {/* Quick preset buttons */}
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-muted-foreground flex items-center gap-1">
-              <Sparkles className="size-3 text-primary" /> Test with sample resumes:
-            </span>
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-xs"
-              onClick={() => loadPreset("alex-rivera")}
-            >
-              📄 Alex Rivera (High Match 93%)
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-xs"
-              onClick={() => loadPreset("samantha-chen")}
-            >
-              📄 Samantha Chen (78% Node/Fullstack)
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-xs"
-              onClick={() => loadPreset("devon-miller")}
-            >
-              ⚠️ Devon Miller (48% Missing Skills)
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-xs text-warning border-warning/40"
-              onClick={() => loadPreset("duplicate-aarav")}
-            >
-              🛑 Duplicate Test (Aarav Sharma)
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-xs text-destructive border-destructive/40"
-              onClick={() =>
-                startParsing(
-                  { name: "corrupted_scan.pdf", size: 1200000, type: "application/pdf" },
-                  undefined,
-                  true
-                )
-              }
-            >
-              ❌ Parse Failure Simulation
-            </Button>
-          </div>
-
           {/* Drag & Drop File Box */}
           <div
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
+              if (uploadMode === "quick") return addBulkFiles(e.dataTransfer.files);
               const f = e.dataTransfer.files?.[0];
               if (f) handleFileChange(f);
             }}
@@ -467,7 +425,34 @@ export default function SmartResumeUploadPage() {
                 : "border-border hover:border-primary/40 hover:bg-muted/30"
             )}
           >
-            {selectedFile ? (
+            {uploadMode === "quick" && bulkFiles.length > 0 ? (
+              <div className="w-full max-w-xl space-y-3">
+                <ul className="max-h-60 divide-y overflow-y-auto rounded-lg border bg-card text-left text-sm">
+                  {bulkFiles.map((f, i) => (
+                    <li key={`${f.name}-${f.size}`} className="flex items-center gap-2 px-3 py-2">
+                      <FileText className="size-4 shrink-0 text-primary" />
+                      <span className="min-w-0 flex-1 truncate">{f.name}</span>
+                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{(f.size / 1024).toFixed(0)} KB</span>
+                      <button type="button" onClick={() => setBulkFiles(bulkFiles.filter((_, j) => j !== i))} aria-label={`Remove ${f.name}`} className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground">
+                        <X className="size-3.5" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <div className="flex flex-wrap justify-center gap-2">
+                  <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border bg-background px-3 text-sm font-medium shadow-xs hover:bg-muted">
+                    <UploadCloud className="size-4" /> Add more
+                    <input type="file" multiple accept=".pdf,.docx,.doc" className="sr-only" onChange={(e) => (addBulkFiles(e.target.files), (e.target.value = ""))} />
+                  </label>
+                  <Button size="sm" variant="outline" onClick={() => setBulkFiles([])}>
+                    Clear
+                  </Button>
+                  <Button size="sm" onClick={handleQuickUploadSubmit}>
+                    <Zap className="size-4" /> Upload & queue {bulkFiles.length} resume{bulkFiles.length === 1 ? "" : "s"}
+                  </Button>
+                </div>
+              </div>
+            ) : selectedFile && uploadMode === "standard" ? (
               <div className="flex flex-col items-center gap-3">
                 <div className="grid size-12 place-items-center rounded-xl bg-ai text-primary-foreground shadow-glow">
                   <FileText className="size-6" />
@@ -517,17 +502,24 @@ export default function SmartResumeUploadPage() {
                 <div className="grid size-12 place-items-center rounded-full bg-accent text-accent-foreground">
                   <UploadCloud className="size-6" />
                 </div>
-                <span className="text-sm font-semibold">Click to upload or drag and drop</span>
+                <span className="text-sm font-semibold">
+                  {uploadMode === "quick" ? "Click to select resumes or drag and drop several files" : "Click to upload or drag and drop"}
+                </span>
                 <span className="text-xs text-muted-foreground">
-                  Supports PDF or DOCX format (Maximum file size 10MB)
+                  {uploadMode === "quick" ? "Select multiple PDF or DOCX files (max 5 MB each)" : "Supports PDF or DOCX format (maximum file size 5 MB)"}
                 </span>
                 <input
                   type="file"
                   accept=".pdf,.docx,.doc"
+                  multiple={uploadMode === "quick"}
                   className="sr-only"
                   onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleFileChange(f);
+                    if (uploadMode === "quick") addBulkFiles(e.target.files);
+                    else {
+                      const f = e.target.files?.[0];
+                      if (f) handleFileChange(f);
+                    }
+                    e.target.value = ""; // allow picking the same file(s) again
                   }}
                 />
               </label>
@@ -648,6 +640,8 @@ export default function SmartResumeUploadPage() {
                           </span>
                         ) : q.extractionStatus === "failed" ? (
                           <span className="text-destructive font-medium">Failed</span>
+                        ) : q.extractionStatus === "pending" ? (
+                          <span className="text-muted-foreground">Waiting…</span>
                         ) : (
                           <div className="w-24">
                             <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
@@ -671,7 +665,8 @@ export default function SmartResumeUploadPage() {
                           <span className="text-muted-foreground">Pending</span>
                         )}
                       </td>
-                      <td className="p-3">
+                      <td className="p-3" title={q.errorMessage}>
+                        {q.errorMessage && <p className="mb-1 max-w-56 text-[10px] leading-snug text-destructive">{q.errorMessage}</p>}
                         {q.verifiedByHr ? (
                           <span className="rounded-full bg-success/10 text-success px-2 py-0.5 text-[10px] font-medium border border-success/30">
                             Verified
@@ -684,18 +679,37 @@ export default function SmartResumeUploadPage() {
                       </td>
                       <td className="p-3 text-right">
                         {q.candidateId ? (
-                          <Button size="sm" variant="outline" asChild>
-                            <Link href={`/hr/candidates/${q.candidateId}`}>
-                              Open Profile <ExternalLink className="size-3 ml-1" />
-                            </Link>
-                          </Button>
-                        ) : q.extractionStatus === "failed" ? (
+                          <div className="flex justify-end gap-1.5">
+                            {q.matchingStatus === "failed" && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  const r = smartResumeService.retryQuickUploadJob(q.id);
+                                  if (r.ok) toast(`Re-running screening for ${q.candidateName ?? q.fileName}…`);
+                                  else toast.error(r.error);
+                                }}
+                              >
+                                <RefreshCw className="size-3" /> Retry
+                              </Button>
+                            )}
+                            <Button size="sm" variant="outline" asChild>
+                              <Link href={`/hr/candidates/${q.candidateId}`}>
+                                Open Profile <ExternalLink className="size-3 ml-1" />
+                              </Link>
+                            </Button>
+                          </div>
+                        ) :q.extractionStatus === "failed" || q.matchingStatus === "failed" ? (
                           <Button
                             size="sm"
                             variant="outline"
-                            onClick={() => smartResumeService.retryQuickUploadJob(q.id)}
+                            onClick={() => {
+                              const r = smartResumeService.retryQuickUploadJob(q.id);
+                              if (r.ok) toast(`Retrying ${q.fileName}…`);
+                              else toast.error(r.error);
+                            }}
                           >
-                            Retry
+                            <RefreshCw className="size-3" /> Retry
                           </Button>
                         ) : (
                           <span className="text-muted-foreground text-[11px]">Processing...</span>
@@ -1346,7 +1360,13 @@ export default function SmartResumeUploadPage() {
                 onClick={() => {
                   setConfirmNotDuplicate(true);
                   setShowDuplicateDialog(false);
-                  toast("Marked as a different person — review the details and save.");
+                  if (precheckDuplicate && selectedFile) {
+                    // only the mobile number matched: extract now, the save still records the override
+                    setPrecheckDuplicate(false);
+                    setParseError(null);
+                    toast("Marked as a different person — extracting the resume now.");
+                    void startParsing(selectedFile, undefined, false, true);
+                  } else toast("Marked as a different person — review the details and save.");
                 }}
               >
                 Different person

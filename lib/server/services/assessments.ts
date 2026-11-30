@@ -1,5 +1,6 @@
 import "server-only";
 import { randomInt } from "node:crypto";
+import { log } from "../logger";
 import type { Assessment as AssessmentRow, Challenge as ChallengeRow, Job as JobRow, Prisma, Question as QuestionRow } from "@prisma/client";
 import type { Assessment, AssessmentCategory, Challenge, Difficulty, Question } from "@/lib/mock/types";
 import { skillMatchesStrict } from "@/lib/mock/logic";
@@ -12,6 +13,7 @@ import { rateLimit } from "../rate-limit";
 import type { SessionUser } from "../session";
 import { DEFAULT_TZ, utcToZoned } from "../time";
 import { generateQuestions, type GeneratedQuestion, type ObjectiveCategory } from "./assessment-generate";
+import { countsError, normalizeCounts, type CategoryCounts } from "@/lib/departments";
 import { toJob } from "./jobs";
 
 type Tx = Prisma.TransactionClient;
@@ -58,6 +60,7 @@ export function toAssessment(r: AsmWithLinks): Assessment {
     jobId: r.jobId,
     categories: r.categories as AssessmentCategory[],
     questionCount: r.questionCount,
+    counts: (r.counts ?? {}) as Assessment["counts"],
     duration: r.duration,
     passScore: r.passScore,
     questionIds: [...r.questions].sort((a, b) => a.position - b.position).map((q) => q.questionId),
@@ -166,7 +169,7 @@ export async function deleteChallenge(user: SessionUser, id: string, ip?: string
 }
 
 /* --------------------------------- generation --------------------------------- */
-type Plan = { generated: GeneratedQuestion[]; bankIds: string[]; challengeIds: string[]; generatedBy: string; notes: string[] };
+type Plan = { generated: GeneratedQuestion[]; bankIds: string[]; challengeIds: string[]; generatedBy: string; notes: string[]; counts: CategoryCounts };
 
 function pickRandom<T>(arr: T[], n: number): T[] {
   const a = [...arr];
@@ -200,26 +203,47 @@ async function planFromBank(job: JobRow, alloc: Partial<Record<ObjectiveCategory
   return { ids, notes };
 }
 
-async function plan(user: SessionUser, job: JobRow, input: { categories: AssessmentCategory[]; questionCount: number; mode: "ai" | "bank" }): Promise<Plan & { categories: AssessmentCategory[] }> {
+/**
+ * Requested count per category: explicit counts from the request, else the job's saved counts,
+ * else an automatic split of questionCount across the selected categories.
+ */
+function requestedCounts(job: JobRow, input: { categories: AssessmentCategory[]; questionCount: number; counts?: CategoryCounts }): CategoryCounts {
+  const saved = (job.assessmentCounts ?? {}) as CategoryCounts;
+  const explicit = input.counts && Object.keys(input.counts).length ? input.counts : Object.keys(saved).length ? saved : null;
+  if (explicit) {
+    const msg = countsError(explicit, job.department);
+    if (msg) throw new ApiError(400, msg);
+    return normalizeCounts(explicit, job.department);
+  }
+  const cats = input.categories.filter((c) => c !== "Coding" || codingSupported(job));
+  return normalizeCounts(allocate(cats, input.questionCount, cats.includes("Coding") ? 2 : 0), job.department);
+}
+
+async function plan(user: SessionUser, job: JobRow, input: { categories: AssessmentCategory[]; questionCount: number; counts?: CategoryCounts; mode: "ai" | "bank" }, opts: { skipRateLimit?: boolean } = {}): Promise<Plan & { categories: AssessmentCategory[] }> {
   const j = toJob(job);
-  const coding = input.categories.includes("Coding") && codingSupported(j);
-  const challengeIds = coding ? pickChallenges(j, (await prisma.challenge.findMany()).map((c) => toChallenge(c)), 2) : [];
-  const categories = input.categories.filter((c) => c !== "Coding" || challengeIds.length > 0);
-  const alloc = allocate(categories, input.questionCount, challengeIds.length) as Partial<Record<AssessmentCategory, number>>;
-  delete alloc.Coding;
-  const objective = alloc as Partial<Record<ObjectiveCategory, number>>;
+  const counts = requestedCounts(job, input);
+  const wantedCoding = counts.Coding ?? 0;
+  const challengeIds = wantedCoding ? pickChallenges(j, (await prisma.challenge.findMany()).map((c) => toChallenge(c)), wantedCoding) : [];
+  const objective: Partial<Record<ObjectiveCategory, number>> = {};
+  for (const c of ["Aptitude", "Reasoning", "Technical"] as const) if (counts[c]) objective[c] = counts[c];
+  const categories = (Object.keys(objective) as AssessmentCategory[]).concat(challengeIds.length ? ["Coding"] : []);
   const notes: string[] = [];
-  if (input.categories.includes("Coding") && !coding) notes.push("Coding challenges are only added for Engineering roles.");
-  else if (input.categories.includes("Coding") && !challengeIds.length) notes.push("No coding challenges exist yet, so none were added.");
+  if (input.categories.includes("Coding") && !codingSupported(job)) notes.push(`Coding challenges do not apply to ${job.department} roles.`);
+  if (wantedCoding && challengeIds.length < wantedCoding) {
+    notes.push(challengeIds.length ? `Only ${challengeIds.length} coding challenge(s) match this job (${wantedCoding} requested).` : "No coding challenges match this job, so none were added.");
+  }
+  const finalCounts: CategoryCounts = { ...objective, ...(challengeIds.length ? { Coding: challengeIds.length } : {}) };
 
   if (input.mode === "ai") {
-    const rl = await rateLimit(`assessment-generate:${user.id}`, 10, 600);
-    if (!rl.ok) throw new ApiError(429, "Too many AI generations. Try again in a few minutes.");
+    if (!opts.skipRateLimit) {
+      const rl = await rateLimit(`assessment-generate:${user.id}`, 10, 600);
+      if (!rl.ok) throw new ApiError(429, "Too many AI generations. Try again in a few minutes.");
+    }
     const { questions, model } = await generateQuestions(job, objective);
-    return { generated: questions, bankIds: [], challengeIds, generatedBy: `AI · ${model}`, notes, categories };
+    return { generated: questions, bankIds: [], challengeIds, generatedBy: `AI · ${model}`, notes, categories, counts: finalCounts };
   }
   const bank = await planFromBank(job, objective, new Set());
-  return { generated: [], bankIds: bank.ids, challengeIds, generatedBy: "Question bank", notes: [...notes, ...bank.notes], categories };
+  return { generated: [], bankIds: bank.ids, challengeIds, generatedBy: "Question bank", notes: [...notes, ...bank.notes], categories, counts: finalCounts };
 }
 
 /** Write the planned questions and challenges for an assessment (inside the caller's transaction). */
@@ -251,7 +275,7 @@ export async function createAssessment(user: SessionUser, input: AssessmentCreat
   const job = await loadJob(input.jobId);
   const p = await plan(user, job, input); // slow AI call stays outside the transaction
   const assessment = await transaction(async (tx) => {
-    const a = await tx.assessment.create({ data: { name: input.name, jobId: job.id, categories: p.categories, questionCount: 0, duration: input.duration, passScore: input.passScore, status: "Draft", generatedBy: p.generatedBy } });
+    const a = await tx.assessment.create({ data: { name: input.name, jobId: job.id, categories: p.categories, counts: p.counts as Prisma.InputJsonValue, questionCount: 0, duration: input.duration, passScore: input.passScore, status: "Draft", generatedBy: p.generatedBy } });
     const count = await attach(tx, a.id, p);
     await tx.assessment.update({ where: { id: a.id }, data: { questionCount: count } });
     await audit(tx, user, "Created assessment", `${a.name} · ${count} questions · ${p.generatedBy}`, { ip });
@@ -273,7 +297,9 @@ function assertEditable(a: { status: string }, what: string) {
 export async function updateAssessment(user: SessionUser, id: string, input: AssessmentUpdateDTO, ip?: string | null) {
   const cur = await prisma.assessment.findUnique({ where: { id } });
   if (!cur) throw new ApiError(404, "Assessment not found");
-  const structural = input.regenerate || cur.jobId !== input.jobId || cur.questionCount !== input.questionCount || cur.categories.join() !== input.categories.join();
+  const key = (c: unknown) => JSON.stringify(["Aptitude", "Reasoning", "Technical", "Coding"].map((k) => Number((c as Record<string, number> | null)?.[k] ?? 0)));
+  const structural =
+    input.regenerate || cur.jobId !== input.jobId || cur.questionCount !== input.questionCount || cur.categories.join() !== input.categories.join() || (input.counts !== undefined && key(cur.counts) !== key(input.counts));
   let p: (Plan & { categories: AssessmentCategory[] }) | null = null;
   if (structural) {
     assertEditable(cur, "regenerate its questions");
@@ -292,7 +318,7 @@ export async function updateAssessment(user: SessionUser, id: string, input: Ass
     }
     await tx.assessment.update({
       where: { id },
-      data: { name: input.name, duration: input.duration, passScore: input.passScore, ...(p ? { jobId: input.jobId, categories: p.categories, questionCount, generatedBy: p.generatedBy } : {}) },
+      data: { name: input.name, duration: input.duration, passScore: input.passScore, ...(p ? { jobId: input.jobId, categories: p.categories, counts: p.counts as Prisma.InputJsonValue, questionCount, generatedBy: p.generatedBy } : {}) },
     });
     await audit(tx, user, p ? "Regenerated assessment" : "Updated assessment", p ? `${input.name} · ${questionCount} questions · ${p.generatedBy}` : input.name, { ip });
   });
@@ -364,5 +390,67 @@ export async function removeAssessmentQuestion(user: SessionUser, assessmentId: 
     await tx.assessment.update({ where: { id: assessmentId }, data: { questionCount: { decrement: 1 } } });
     await audit(tx, user, "Removed assessment question", `${a.name} · ${questionId}`, { ip });
     return getAssessmentTx(tx, assessmentId);
+  });
+}
+
+
+/* ------------------------------ automatic assessment pool ------------------------------ */
+/** Each job keeps up to this many Active assessments; eligible candidates get one of them at random. */
+export const ASSESSMENT_POOL_SIZE = 10;
+const AUTO_DURATION_MIN = 60;
+// Serialises pool generation per job inside this server process, so parallel screenings
+// (bulk upload) don't generate past the pool size.
+const poolLocks = new Map<string, Promise<unknown>>();
+function withJobLock<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = poolLocks.get(jobId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  poolLocks.set(jobId, next.finally(() => poolLocks.get(jobId) === next && poolLocks.delete(jobId)));
+  return next;
+}
+
+export type PoolPick = { id: string; name: string; duration: number; generated: boolean; poolSize: number; note?: string };
+
+const activePool = (jobId: string) =>
+  prisma.assessment.findMany({
+    where: { jobId, status: "Active", OR: [{ questions: { some: {} } }, { challenges: { some: {} } }] },
+    select: { id: true, name: true, duration: true },
+    orderBy: { createdAt: "asc" },
+  });
+
+/**
+ * Assessment for an eligible candidate of `jobId`:
+ *  - fewer than ASSESSMENT_POOL_SIZE Active assessments → generate a new one with AI (from the job's
+ *    category counts), activate it and use it;
+ *  - otherwise (or when generation fails but the pool isn't empty) → a random Active assessment.
+ * Throws ApiError with a readable reason when no assessment can be provided.
+ */
+export async function pickPoolAssessment(user: SessionUser, jobId: string, ip?: string | null): Promise<PoolPick> {
+  const random = <T>(a: T[]) => a[randomInt(a.length)]!;
+  const pool = await activePool(jobId);
+  if (pool.length >= ASSESSMENT_POOL_SIZE) return { ...random(pool), generated: false, poolSize: pool.length };
+
+  return withJobLock(jobId, async () => {
+    const cur = await activePool(jobId); // re-check: another screening may have filled the pool meanwhile
+    if (cur.length >= ASSESSMENT_POOL_SIZE) return { ...random(cur), generated: false, poolSize: cur.length };
+    const job = await loadJob(jobId);
+    try {
+      const p = await plan(user, job, { categories: job.assessmentCategories as AssessmentCategory[], questionCount: 40, mode: "ai" }, { skipRateLimit: true });
+      const n = (await prisma.assessment.count({ where: { jobId } })) + 1;
+      const created = await transaction(async (tx) => {
+        const a = await tx.assessment.create({
+          data: { name: `${job.title} Assessment #${n}`, jobId, categories: p.categories, counts: p.counts as Prisma.InputJsonValue, questionCount: 0, duration: AUTO_DURATION_MIN, passScore: 70, status: "Active", generatedBy: `${p.generatedBy} · auto` },
+        });
+        const count = await attach(tx, a.id, p);
+        await tx.assessment.update({ where: { id: a.id }, data: { questionCount: count } });
+        await audit(tx, "System", "Generated assessment automatically", `${a.name} · ${count} questions · pool ${cur.length + 1}/${ASSESSMENT_POOL_SIZE}`, { ip });
+        return { id: a.id, name: a.name, duration: a.duration };
+      });
+      return { ...created, generated: true, poolSize: cur.length + 1 };
+    } catch (e) {
+      const why = e instanceof ApiError ? e.message : "AI generation failed.";
+      log.error("assessment_pool_generation_failed", { jobId, message: why.slice(0, 200) });
+      if (cur.length) return { ...random(cur), generated: false, poolSize: cur.length, note: `A new assessment couldn't be generated (${why}); an existing one was used.` };
+      throw new ApiError(502, `No assessment could be generated for this job: ${why}`);
+    }
   });
 }

@@ -9,7 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FilterSelect, Initials, SimBadge } from "@/components/ui-kit";
-import { interviewActions, sel, useDb } from "@/lib/mock/store";
+import { actorName, interviewActions, sel, useDb } from "@/lib/mock/store";
 import { DEMO_TODAY, addDaysISO, dayKey, findConflict, mockMeetingLink, recommendInterviewers, toMinutes } from "@/lib/mock/logic";
 import type { Interview, MeetingProvider } from "@/lib/mock/types";
 import { cn } from "@/lib/utils";
@@ -182,7 +182,7 @@ export function ScheduleInterviewDialog({
                 <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                   <CalendarClock className="size-3.5" /> Availability · {dayKey(date)} {date.slice(5)}
                 </p>
-                <p className="text-sm font-medium">{kind === "HR" ? "Anjali Rao (HR)" : (ivProfile?.name ?? "—")}</p>
+                <p className="text-sm font-medium">{kind === "HR" ? `${actorName()} (HR)` : (ivProfile?.name ?? "—")}</p>
                 {kind === "Technical" && (
                   <div className="mt-2 flex flex-wrap gap-1">
                     {daySlots.length ? (
@@ -230,7 +230,7 @@ export function ScheduleInterviewDialog({
                 <p className="mt-2 text-xs">
                   {date} · {time} · {duration} min
                 </p>
-                <p className="text-xs">With {kind === "HR" ? "Anjali Rao" : (ivProfile?.name ?? "—")}</p>
+                <p className="text-xs">With {kind === "HR" ? actorName() : (ivProfile?.name ?? "—")}</p>
                 {provider === "Onsite" ? (
                   <p className="mt-2 text-xs text-muted-foreground">Onsite · TalentFlow office</p>
                 ) : (

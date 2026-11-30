@@ -1,17 +1,17 @@
 "use client";
 
 import { Suspense, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { toast } from "sonner";
 import { getSession } from "next-auth/react";
-import { ArrowRight, Briefcase, Code2, Loader2, ShieldCheck, Sparkles } from "lucide-react";
+import { Loader2, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { demoAccounts, login } from "@/lib/auth";
+import { login } from "@/lib/auth";
 
 const schema = z.object({
   email: z.string().trim().min(1, "Email is required").email("Enter a valid email"),
@@ -28,11 +28,12 @@ export default function LoginPage() {
 }
 
 function LoginInner() {
-  const router = useRouter();
   const params = useSearchParams();
   const [formError, setFormError] = useState<string | null>(null);
+  const [redirecting, setRedirecting] = useState(false);
   const form = useForm<FormValues>({ resolver: zodResolver(schema), defaultValues: { email: "", password: "" } });
-  const { register, handleSubmit, setValue, setFocus, formState } = form;
+  const { register, handleSubmit, formState } = form;
+  const busy = formState.isSubmitting || redirecting;
 
   const onSubmit = async (v: FormValues) => {
     setFormError(null);
@@ -47,15 +48,11 @@ function LoginInner() {
     const next = params.get("next");
     const safeNext = next && next.startsWith(`/${role === "interviewer" ? "interviewer" : "hr"}`) && !next.startsWith("//") ? next : null;
     toast.success(`Signed in as ${s?.user?.name ?? v.email}`);
-    router.push(safeNext ?? home);
-    router.refresh();
+    // Full page load (not client-side navigation) so the app's session provider starts with the new
+    // session; a soft navigation kept the stale "signed out" state and bounced back to this page.
+    setRedirecting(true);
+    window.location.assign(safeNext ?? home);
   };
-  const go = (email: string) => {
-    setValue("email", email, { shouldValidate: true });
-    setFocus("password");
-  };
-  const hr = demoAccounts.filter((a) => a.role === "hr");
-  const interviewers = demoAccounts.filter((a) => a.role === "interviewer");
 
   return (
     <div className="grid min-h-screen lg:grid-cols-[1.1fr_1fr]">
@@ -120,63 +117,11 @@ function LoginInner() {
                 {formError}
               </p>
             )}
-            <Button type="submit" className="w-full" disabled={formState.isSubmitting}>
-              {formState.isSubmitting ? <Loader2 className="size-4 animate-spin" /> : null} Sign in
+            <Button type="submit" className="w-full" disabled={busy}>
+              {busy ? <Loader2 className="size-4 animate-spin" /> : null} {redirecting ? "Signing in…" : "Sign in"}
             </Button>
           </form>
 
-          {demoAccounts.length > 0 && (
-            <p className="mt-8 text-xs text-muted-foreground">Development shortcuts: pick an account to fill its email, then enter the seeded password.</p>
-          )}
-          {hr.length > 0 && <p className="mt-4 text-xs font-semibold uppercase tracking-wider text-muted-foreground">HR portal</p>}
-          <div className="mt-2 space-y-3">
-            {hr.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                onClick={() => go(a.email)}
-                className="group flex w-full items-center gap-4 rounded-xl border bg-card p-4 text-left shadow-card transition hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-glow"
-              >
-                <div className="grid size-11 place-items-center rounded-lg bg-accent text-accent-foreground transition group-hover:bg-ai group-hover:text-primary-foreground">
-                  <Briefcase className="size-5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="font-medium">HR Portal · {a.name}</p>
-                  <p className="truncate text-xs text-muted-foreground">Jobs, candidates, assessments, interviews, decisions & analytics</p>
-                  <p className="mt-1 font-mono text-[11px] text-muted-foreground/80">{a.email}</p>
-                </div>
-                <ArrowRight className="size-4 text-muted-foreground transition group-hover:translate-x-0.5 group-hover:text-primary" />
-              </button>
-            ))}
-          </div>
-
-          {interviewers.length > 0 && <p className="mt-6 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Interviewer portal</p>}
-          <div className="mt-2 grid gap-2 sm:grid-cols-2">
-            {interviewers.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                onClick={() => go(a.email)}
-                className="group flex items-center gap-3 rounded-xl border bg-card p-3 text-left shadow-card transition hover:border-primary/40"
-              >
-                <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-accent text-accent-foreground group-hover:bg-ai group-hover:text-primary-foreground">
-                  <Code2 className="size-4" />
-                </div>
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium">{a.name}</p>
-                  <p className="truncate text-[11px] text-muted-foreground">{a.title}</p>
-                </div>
-              </button>
-            ))}
-          </div>
-          <p className="mt-3 text-xs text-muted-foreground">
-            Candidates don&apos;t sign in — they open their assessment through a one-time invitation link.
-          </p>
-
-          <div className="mt-6 flex items-start gap-2.5 rounded-lg border bg-muted/40 p-3 text-xs text-muted-foreground">
-            <ShieldCheck className="mt-0.5 size-4 shrink-0" />
-            <p>Sessions are encrypted and expire after 8 hours. Repeated failed attempts temporarily lock the account.</p>
-          </div>
         </div>
       </div>
     </div>
