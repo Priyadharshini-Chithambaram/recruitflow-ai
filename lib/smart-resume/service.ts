@@ -160,7 +160,7 @@ export const smartResumeService = {
   },
 
   /**
-   * Resume extraction runs on the server (POST /api/resumes/extract): the PDF goes to Claude directly,
+   * Resume extraction runs on the server (POST /api/resumes/extract): the PDF goes to OpenAI directly,
    * DOCX text is extracted first; the output is schema-validated.
    */
   async parseResume(

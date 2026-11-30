@@ -18,10 +18,11 @@
     "storage:cleanup": "tsx --conditions=react-server --env-file=.env scripts/cleanup-resumes.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.13.0",
     "@aws-sdk/client-s3": "^3.1177.0",
     "@aws-sdk/s3-request-presigner": "^3.1177.0",
     "@hookform/resolvers": "^3.10.0",
+    "@neon/config": "^1.14.8",
+    "@neon/env": "^2.1.11",
     "@prisma/client": "^6.19.3",
     "@radix-ui/react-accordion": "^1.2.3",
     "@radix-ui/react-alert-dialog": "^1.1.6",
@@ -88,13 +89,6 @@
     "tsx": "4.19.2",
     "typescript": "^5.7.3",
     "vitest": "2.1.8"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "@prisma/client",
-      "@prisma/engines",
-      "prisma"
-    ]
   },
   "prisma": {
     "seed": "tsx --env-file=.env prisma/seed.ts"

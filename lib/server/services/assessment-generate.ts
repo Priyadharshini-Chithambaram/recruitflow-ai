@@ -1,15 +1,13 @@
 import "server-only";
 import { randomInt } from "node:crypto";
-import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import type { AssessmentCategory, Difficulty } from "@/lib/mock/types";
 import { skillMatchesStrict } from "@/lib/mock/logic";
 import { mcqSchema } from "@/lib/validation/assessment";
-import { CLAUDE_MODEL, aiConfigured as claudeConfigured, claude } from "../ai/claude";
-import { GeminiError, geminiConfigured, geminiJson } from "../ai/gemini";
+import { OpenAIError, openaiConfigured, openaiJson } from "../ai/openai";
 import { ApiError } from "../errors";
 import { log } from "../logger";
-import { aiProvider, type AiProvider } from "./resume-extract";
+import type { AiProvider } from "./resume-extract";
 import { department } from "@/lib/departments";
 
 export type JobBrief = { id: string; title: string; department: string; minExp: number; maxExp: number; summary: string; skills: string[]; optionalSkills: string[] };
@@ -121,14 +119,12 @@ export function validateGenerated(raw: unknown, job: JobBrief, alloc: Partial<Re
   return { questions: out, dropped };
 }
 
-/** Generate objective questions for a job with the configured AI provider (AI_PROVIDER, default Gemini). */
+/** Generate objective questions for a job with OpenAI (OPENAI_MODEL). */
 export async function generateQuestions(job: JobBrief, alloc: Partial<Record<ObjectiveCategory, number>>): Promise<{ questions: GeneratedQuestion[]; provider: AiProvider; model: string }> {
-  const provider = aiProvider();
-  if (!(provider === "gemini" ? geminiConfigured() : claudeConfigured())) {
-    throw new ApiError(503, provider === "gemini" ? "AI generation isn't configured: set GOOGLE_API (or GEMINI_API_KEY) on the server." : "AI generation isn't configured: set ANTHROPIC_API_KEY (or Claude_API) on the server.");
-  }
+  const provider: AiProvider = "openai";
+  if (!openaiConfigured()) throw new ApiError(503, "AI generation isn't configured: set OPENAI_API_KEY and OPENAI_MODEL on the server.");
   const prompt = promptFor(job, alloc);
-  const { text, model } = provider === "gemini" ? await callGemini(prompt) : await callClaude(prompt);
+  const { text, model } = await callOpenAI(prompt);
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -141,46 +137,20 @@ export async function generateQuestions(job: JobBrief, alloc: Partial<Record<Obj
   return { questions, provider, model };
 }
 
-async function callGemini(prompt: string) {
+async function callOpenAI(prompt: string) {
   try {
-    return await geminiJson({ system: SYSTEM, parts: [{ text: prompt }], schema: QUESTIONS_JSON_SCHEMA, temperature: 0.7, timeoutMs: 180_000 });
+    return await openaiJson({ system: SYSTEM, content: [{ type: "input_text", text: prompt }], schema: QUESTIONS_JSON_SCHEMA, schemaName: "questions", maxOutputTokens: 32_000, timeoutMs: 180_000 });
   } catch (e) {
-    if (!(e instanceof GeminiError)) throw e;
-    log.error("gemini_error", { op: "questions", kind: e.kind, status: e.status, message: e.message.slice(0, 300) });
+    if (!(e instanceof OpenAIError)) throw e;
+    log.error("openai_error", { op: "questions", kind: e.kind, status: e.status, message: e.message.slice(0, 300) });
     switch (e.kind) {
-      case "auth": throw new ApiError(503, "The AI service rejected the API key. Check GOOGLE_API / GEMINI_API_KEY.");
+      case "auth": throw new ApiError(503, "The AI service rejected the API key. Check OPENAI_API_KEY.");
       case "rate_limit": throw new ApiError(429, "The AI service is rate-limiting requests or its quota is used up. Try again later, or build the assessment from the question bank.");
+      case "bad_request": throw new ApiError(502, "The AI service rejected the request. Check OPENAI_MODEL, or build the assessment from the question bank.");
       case "truncated": throw new ApiError(422, "Too many questions for one pass. Lower the question count and try again.");
       case "blocked": throw new ApiError(422, "The AI service declined this request.");
       case "network": throw new ApiError(502, "Couldn't reach the AI service. Check the server's internet connection.");
       default: throw new ApiError(502, "The AI service is unavailable right now. Try again shortly.");
     }
   }
-}
-
-async function callClaude(prompt: string) {
-  let msg: Anthropic.Beta.BetaMessage;
-  try {
-    msg = await claude().beta.messages.create({
-      model: CLAUDE_MODEL,
-      max_tokens: 32000,
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-      system: SYSTEM,
-      output_config: { effort: "low", format: { type: "json_schema", schema: QUESTIONS_JSON_SCHEMA } },
-      messages: [{ role: "user", content: prompt }],
-    });
-  } catch (e) {
-    if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) throw new ApiError(503, "The AI service rejected the API key. Check ANTHROPIC_API_KEY / Claude_API.");
-    if (e instanceof Anthropic.RateLimitError) throw new ApiError(429, "The AI service is rate-limiting requests. Try again later, or build the assessment from the question bank.");
-    if (e instanceof Anthropic.APIConnectionError) throw new ApiError(502, "Couldn't reach the AI service. Check the server's internet connection.");
-    if (e instanceof Anthropic.APIError) {
-      log.error("claude_api_error", { op: "questions", status: e.status });
-      throw new ApiError(502, "The AI service is unavailable right now. Try again shortly.");
-    }
-    throw e;
-  }
-  if (msg.stop_reason === "refusal") throw new ApiError(422, "The AI service declined this request.");
-  if (msg.stop_reason === "max_tokens") throw new ApiError(422, "Too many questions for one pass. Lower the question count and try again.");
-  return { text: msg.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join(""), model: msg.model };
 }
