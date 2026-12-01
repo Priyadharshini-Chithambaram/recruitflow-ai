@@ -46,7 +46,11 @@ import type { User as UserT } from "@/lib/mock/types";
 import { SessionContext } from "@/components/session";
 
 type Item = { label: string; slug: string; icon: typeof Bell };
-type Group = { title: string; items: Item[] };
+/** `hidden` keeps a group out of the sidebar while its pages stay reachable by URL. */
+type Group = { title: string; items: Item[]; hidden?: boolean };
+
+/** Demo scope ends at assessments and candidate ranking; set to false to show the interview and hiring groups again. */
+const DEMO_HIDE_POST_ASSESSMENT = true;
 
 const nav: Record<Role, Group[]> = {
   hr: [
@@ -69,6 +73,7 @@ const nav: Record<Role, Group[]> = {
     },
     {
       title: "Interviews",
+      hidden: DEMO_HIDE_POST_ASSESSMENT,
       items: [
         { label: "Interview Calendar", slug: "calendar", icon: Calendar },
         { label: "Interviewers", slug: "interviewers", icon: UserCheck },
@@ -77,6 +82,7 @@ const nav: Record<Role, Group[]> = {
     },
     {
       title: "Hiring",
+      hidden: DEMO_HIDE_POST_ASSESSMENT,
       items: [
         { label: "HR Interview & Decisions", slug: "decisions", icon: Gavel },
         { label: "Offers", slug: "offers", icon: Handshake },
@@ -138,7 +144,7 @@ function NavList({ role, collapsed, onNavigate }: { role: Role; collapsed?: bool
   const all = nav[role].flatMap((g) => g.items.map((i) => `${base}/${i.slug}`));
   return (
     <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4 no-scrollbar" aria-label="Main navigation">
-      {nav[role].map((g) => (
+      {nav[role].filter((g) => !g.hidden).map((g) => (
         <div key={g.title}>
           {!collapsed && (
             <p className="mb-1.5 px-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-sidebar-foreground/50">{g.title}</p>
