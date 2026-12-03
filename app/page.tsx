@@ -31,7 +31,7 @@ function LoginInner() {
   const params = useSearchParams();
   const [formError, setFormError] = useState<string | null>(null);
   const [redirecting, setRedirecting] = useState(false);
-  const form = useForm<FormValues>({ resolver: zodResolver(schema), defaultValues: { email: "", password: "" } });
+  const form = useForm<FormValues>({ resolver: zodResolver(schema), defaultValues: { email: params.get("email") ?? "", password: "" } });
   const { register, handleSubmit, formState } = form;
   const busy = formState.isSubmitting || redirecting;
 

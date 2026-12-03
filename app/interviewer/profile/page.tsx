@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, Initials, PageHeader, Panel, StatCard } from "@/components/ui-kit";
 import { SkillPicker } from "@/components/skill-picker";
@@ -16,19 +15,18 @@ export default function InterviewerProfilePage() {
   const p = db.interviewers.find((x) => x.id === me);
   const [skills, setSkills] = useState<string[]>([]);
   const [bio, setBio] = useState("");
-  const [max, setMax] = useState("5");
+  const [saving, setSaving] = useState(false);
   useEffect(() => {
     if (p) {
       setSkills(p.skills);
       setBio(p.bio);
-      setMax(String(p.maxPerWeek));
     }
   }, [p?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!p) return null;
   const mine = db.interviews.filter((i) => i.interviewerId === me);
   const fbs = db.feedbacks.filter((f) => f.interviewerId === me);
   const hires = fbs.filter((f) => f.recommendation === "Hire" || f.recommendation === "Strong Hire").length;
-  const dirty = skills.join() !== p.skills.join() || bio !== p.bio || Number(max) !== p.maxPerWeek;
+  const dirty = skills.join() !== p.skills.join() || bio !== p.bio;
 
   return (
     <>
@@ -59,23 +57,22 @@ export default function InterviewerProfilePage() {
             <SkillPicker value={skills} onChange={setSkills} />
           </div>
           <p className="text-xs text-muted-foreground">Domains: {p.domains.join(", ")}</p>
-          <Field label="Max interviews per week">
-            <Input type="number" min={1} max={20} value={max} onChange={(e) => setMax(e.target.value)} className="w-32" />
-          </Field>
           <Field label="Bio">
             <Textarea rows={3} value={bio} onChange={(e) => setBio(e.target.value)} />
           </Field>
           <div className="flex justify-end gap-2">
-            <Button variant="outline" disabled={!dirty} onClick={() => (setSkills(p.skills), setBio(p.bio), setMax(String(p.maxPerWeek)))}>
+            <Button variant="outline" disabled={!dirty} onClick={() => (setSkills(p.skills), setBio(p.bio))}>
               Discard
             </Button>
             <Button
-              disabled={!dirty}
-              onClick={() => {
+              disabled={!dirty || saving}
+              onClick={async () => {
                 if (!skills.length) return toast.error("Add at least one skill");
-                if (!(Number(max) >= 1 && Number(max) <= 20)) return toast.error("Max per week must be 1–20");
-                interviewerActions.updateProfile(me, { skills, bio: bio.trim(), maxPerWeek: Number(max) });
-                toast.success("Profile updated");
+                setSaving(true);
+                const r = await interviewerActions.updateProfile({ skills, bio: bio.trim() });
+                setSaving(false);
+                if (r.ok) toast.success("Profile updated");
+                else toast.error(r.error);
               }}
             >
               Save profile

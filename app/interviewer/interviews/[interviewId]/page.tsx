@@ -8,10 +8,10 @@ import { AlertTriangle, ArrowLeft, CheckCircle2, Link2, Loader2, Lock, Pencil, P
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { EmptyState, FilterSelect, Initials, MatchScore, Panel, ScorePill, SimBadge, StatusBadge } from "@/components/ui-kit";
+import { EmptyState, FilterSelect, Initials, MatchScore, Panel, ScorePill, StatusBadge } from "@/components/ui-kit";
 import { useInterviewerId } from "@/components/session";
 import { canEditFeedback, feedbackActions, sel, useDb } from "@/lib/mock/store";
-import { DEMO_TODAY, SKILL_CONFIDENCE_THRESHOLD, simulateCodeEvaluation, validateSkills } from "@/lib/mock/logic";
+import { DEMO_TODAY, SKILL_CONFIDENCE_THRESHOLD, nowStamp, simulateCodeEvaluation, validateSkills } from "@/lib/mock/logic";
 import type { Recommendation } from "@/lib/mock/types";
 import { cn } from "@/lib/utils";
 
@@ -42,6 +42,7 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
   const [notes, setNotes] = useState("");
   const [editing, setEditing] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!existing) return;
@@ -67,7 +68,8 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
 
   const editable = existing ? canEditFeedback(db, existing) : false;
   const showForm = iv.status !== "Cancelled" && (!existing || editing);
-  const future = iv.date > DEMO_TODAY;
+  // Feedback opens once the interview has started (the server enforces the same rule).
+  const future = iv.date > DEMO_TODAY || (iv.date === DEMO_TODAY && iv.time > nowStamp().slice(11));
 
   const run = () => {
     if (!ch) return;
@@ -79,7 +81,7 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
     }, 800);
   };
 
-  const submit = () => {
+  const submit = async () => {
     const e: Record<string, string> = {};
     if (criteria.some((s) => !ratings[s])) e.ratings = "Rate all four criteria";
     if (!rec) e.rec = "Choose a recommendation";
@@ -88,7 +90,9 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
     if (notes.trim().length < 20) e.notes = "At least 20 characters of notes";
     setErrors(e);
     if (Object.keys(e).length) return toast.error("Complete the scorecard");
-    const r = feedbackActions.submit(iv.id, { ratings: criteria.map((s) => ({ skill: s, score: ratings[s] ?? 0 })), recommendation: rec as Recommendation, strengths: strengths.trim(), weaknesses: weaknesses.trim(), notes: notes.trim() });
+    setSaving(true);
+    const r = await feedbackActions.submit(iv.id, { ratings: criteria.map((s) => ({ skill: s, score: ratings[s] ?? 0 })), recommendation: rec as Recommendation, strengths: strengths.trim(), weaknesses: weaknesses.trim(), notes: notes.trim() });
+    setSaving(false);
     if (!r.ok) return toast.error(r.error);
     toast.success(existing ? "Feedback updated" : rec === "Hire" || rec === "Strong Hire" ? "Feedback submitted — candidate moves to the HR round" : "Feedback submitted — HR will review");
     setEditing(false);
@@ -108,7 +112,10 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
           </p>
           {iv.meetingLink && iv.status === "Scheduled" && iv.provider !== "Onsite" && (
             <p className="mt-1 flex items-center gap-1 font-mono text-xs text-muted-foreground">
-              <Link2 className="size-3" /> {iv.meetingLink} <SimBadge label="Mock link" />
+              <Link2 className="size-3" />
+              <a href={iv.meetingLink} target="_blank" rel="noopener noreferrer" className="break-all text-primary hover:underline">
+                {iv.meetingLink}
+              </a>
             </p>
           )}
         </div>
@@ -346,7 +353,8 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
                     Cancel
                   </Button>
                 )}
-                <Button className="flex-1" onClick={submit}>
+                <Button className="flex-1" onClick={submit} disabled={saving}>
+                  {saving && <Loader2 className="size-4 animate-spin" />}
                   {existing ? "Save changes" : "Submit feedback"}
                 </Button>
               </div>

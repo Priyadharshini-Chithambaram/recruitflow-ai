@@ -16,6 +16,7 @@ export default function AvailabilityPage() {
   const me = useInterviewerId();
   const saved = db.interviewers.find((x) => x.id === me)?.availability ?? [];
   const [on, setOn] = useState<Set<string>>(new Set(saved));
+  const [saving, setSaving] = useState(false);
   useEffect(() => setOn(new Set(saved)), [me, saved.join()]); // eslint-disable-line react-hooks/exhaustive-deps
   const dirty = [...on].sort().join() !== [...saved].sort().join();
   const toggle = (k: string) => {
@@ -37,7 +38,18 @@ export default function AvailabilityPage() {
             <Button variant="outline" disabled={!on.size} onClick={() => setOn(new Set())}>
               Clear
             </Button>
-            <Button disabled={!dirty} onClick={() => (interviewerActions.setAvailability(me, [...on]), toast.success("Availability saved"))}>Save</Button>
+            <Button
+              disabled={!dirty || saving}
+              onClick={async () => {
+                setSaving(true);
+                const r = await interviewerActions.setAvailability([...on]);
+                setSaving(false);
+                if (r.ok) toast.success("Availability saved");
+                else toast.error(r.error);
+              }}
+            >
+              Save
+            </Button>
           </>
         }
       />

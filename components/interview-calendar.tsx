@@ -14,6 +14,10 @@ import type { Interview } from "@/lib/mock/types";
 import { cn } from "@/lib/utils";
 
 const hours = [9, 10, 11, 12, 13, 14, 15, 16, 17];
+const endTime = (i: Interview) => {
+  const m = Number(i.time.slice(0, 2)) * 60 + Number(i.time.slice(3, 5)) + i.duration;
+  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+};
 
 /** Week calendar shared by HR (all interviews, can reschedule/cancel) and interviewers (own interviews, read-only). */
 export function InterviewCalendar({ interviewerId, canManage, detailHref, showCancelled: initialCancelled = false }: { interviewerId?: string; canManage?: boolean; detailHref?: (i: Interview) => string; showCancelled?: boolean }) {
@@ -137,7 +141,7 @@ export function InterviewCalendar({ interviewerId, canManage, detailHref, showCa
               <div>
                 <dt className="text-xs text-muted-foreground">When</dt>
                 <dd>
-                  {live.date} · {live.time} ({live.duration}m)
+                  {live.date} · {live.time}–{endTime(live)} ({live.duration}m)
                 </dd>
               </div>
               <div>
@@ -156,10 +160,12 @@ export function InterviewCalendar({ interviewerId, canManage, detailHref, showCa
               </div>
               {live.meetingLink && live.provider !== "Onsite" && (
                 <div className="col-span-2">
-                  <dt className="text-xs text-muted-foreground">Meeting link (mock — not a real meeting)</dt>
+                  <dt className="text-xs text-muted-foreground">Meeting link</dt>
                   <dd className="flex items-center gap-1 break-all font-mono text-xs">
                     <Link2 className="size-3 shrink-0" />
-                    {live.meetingLink}
+                    <a href={live.meetingLink} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+                      {live.meetingLink}
+                    </a>
                   </dd>
                 </div>
               )}

@@ -11,7 +11,7 @@ export default auth((req) => {
   const { pathname } = req.nextUrl;
   const user = req.auth?.user as { role?: string } | undefined;
   const isApi = pathname.startsWith("/api/");
-  const isPublicApi = pathname.startsWith("/api/auth") || pathname.startsWith("/api/portal") || pathname === "/api/health";
+  const isPublicApi = pathname.startsWith("/api/auth") || pathname.startsWith("/api/portal") || pathname === "/api/activation" || pathname === "/api/health";
   // CSRF defence in depth (session cookies are SameSite=Lax; the portal uses a header token, not cookies):
   // a state-changing API request that declares a foreign Origin is refused.
   if (isApi && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
