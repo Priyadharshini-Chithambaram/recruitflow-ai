@@ -186,7 +186,7 @@ export function interviewEmail(i: InterviewEmailInput) {
           [forCandidate ? "Interviewer" : "Candidate", forCandidate ? i.interviewerName : i.candidateName],
           ["Date", i.date],
           ["Time", i.time],
-          ["Platform", i.platform],
+          ["Meeting provider", i.platform],
           ["Meeting link", i.link],
           ...(i.previous ? ([["Previously", i.previous]] as [string, string][]) : []),
         ];

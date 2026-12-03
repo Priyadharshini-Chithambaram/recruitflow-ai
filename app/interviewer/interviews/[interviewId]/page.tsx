@@ -116,20 +116,23 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
               <a href={iv.meetingLink} target="_blank" rel="noopener noreferrer" className="break-all text-primary hover:underline">
                 {iv.meetingLink}
               </a>
+              <a href={iv.meetingLink} target="_blank" rel="noopener noreferrer" className="ml-2 rounded-md border px-2 py-0.5 font-sans text-[11px] font-medium text-foreground hover:bg-muted">
+                View Meeting
+              </a>
             </p>
           )}
         </div>
         <StatusBadge value={iv.status === "Scheduled" ? iv.feedback : iv.status} />
       </div>
 
-      {sv && sv.flagged.length > 0 && (
+      {/* {sv && sv.flagged.length > 0 && (
         <div className="mb-6 flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 p-4 text-sm">
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
           <p>
             <b>Probe these skills:</b> {sv.flagged.join(", ")} — claimed on the resume but assessment confidence is below {SKILL_CONFIDENCE_THRESHOLD}%.
           </p>
         </div>
-      )}
+      )} */}
 
       <div className="grid gap-6 xl:grid-cols-[1fr_400px]">
         <Tabs defaultValue="profile">
@@ -137,7 +140,7 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
             <TabsTrigger value="profile">Candidate</TabsTrigger>
             <TabsTrigger value="resume">Resume</TabsTrigger>
             <TabsTrigger value="assessment">Assessment</TabsTrigger>
-            <TabsTrigger value="code">Coding pad</TabsTrigger>
+            {/* <TabsTrigger value="code">Coding pad</TabsTrigger> */}
           </TabsList>
           <TabsContent value="profile">
             <Panel>

@@ -34,6 +34,7 @@ import {
   Clock,
   Send,
   MessageSquare,
+  Video,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -75,19 +76,20 @@ const nav: Record<Role, Group[]> = {
         { label: "Interview Feedback", slug: "feedback", icon: MessageSquare },
       ],
     },
-    {
-      title: "Hiring",
-      items: [
-        { label: "HR Interview & Decisions", slug: "decisions", icon: Gavel },
-        { label: "Offers", slug: "offers", icon: Handshake },
-        { label: "Reports & Analytics", slug: "reports", icon: BarChart3 },
-      ],
-    },
+    // {
+    //   title: "Hiring",
+    //   items: [
+    //     { label: "HR Interview & Decisions", slug: "decisions", icon: Gavel },
+    //     { label: "Offers", slug: "offers", icon: Handshake },
+    //     { label: "Reports & Analytics", slug: "reports", icon: BarChart3 },
+    //   ],
+    // },
     {
       title: "Administration",
       items: [
         { label: "Notifications", slug: "notifications", icon: Bell },
-        { label: "Activity & Audit Log", slug: "audit", icon: Activity },
+        // { label: "Activity & Audit Log", slug: "audit", icon: Activity },
+        // { label: "Meeting Providers", slug: "meeting-providers", icon: Video },
         { label: "Settings", slug: "settings", icon: Settings },
       ],
     },
@@ -114,7 +116,7 @@ const nav: Record<Role, Group[]> = {
       title: "Personal",
       items: [
         { label: "Notifications", slug: "notifications", icon: Bell },
-        { label: "My Availability", slug: "availability", icon: Calendar },
+        // { label: "My Availability", slug: "availability", icon: Calendar },
         { label: "My Profile", slug: "profile", icon: User },
         { label: "Settings", slug: "settings", icon: Settings },
       ],

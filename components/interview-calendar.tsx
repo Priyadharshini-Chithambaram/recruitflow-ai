@@ -7,7 +7,7 @@ import { Building2, ChevronLeft, ChevronRight, Link2, Video } from "lucide-react
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { StatusBadge } from "@/components/ui-kit";
-import { CancelInterviewDialog, RescheduleDialog } from "@/components/schedule-dialog";
+import { CancelInterviewDialog, LinkSourceBadge, RescheduleDialog } from "@/components/schedule-dialog";
 import { sel, useDb } from "@/lib/mock/store";
 import { DEMO_TODAY } from "@/lib/mock/logic";
 import type { Interview } from "@/lib/mock/types";
@@ -149,7 +149,7 @@ export function InterviewCalendar({ interviewerId, canManage, detailHref, showCa
                 <dd>{live.interviewer}</dd>
               </div>
               <div>
-                <dt className="text-xs text-muted-foreground">Provider</dt>
+                <dt className="text-xs text-muted-foreground">Meeting provider</dt>
                 <dd>{live.provider}</dd>
               </div>
               <div>
@@ -160,7 +160,9 @@ export function InterviewCalendar({ interviewerId, canManage, detailHref, showCa
               </div>
               {live.meetingLink && live.provider !== "Onsite" && (
                 <div className="col-span-2">
-                  <dt className="text-xs text-muted-foreground">Meeting link</dt>
+                  <dt className="flex items-center gap-2 text-xs text-muted-foreground">
+                    Meeting link <LinkSourceBadge source={live.linkSource} />
+                  </dt>
                   <dd className="flex items-center gap-1 break-all font-mono text-xs">
                     <Link2 className="size-3 shrink-0" />
                     <a href={live.meetingLink} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
@@ -171,11 +173,19 @@ export function InterviewCalendar({ interviewerId, canManage, detailHref, showCa
               )}
               {live.rescheduledFrom && <p className="col-span-2 text-xs text-muted-foreground">Rescheduled from {live.rescheduledFrom}</p>}
               {live.cancelReason && <p className="col-span-2 text-xs text-muted-foreground">Cancelled: {live.cancelReason}</p>}
+              {live.meetingStatus === "cancel_failed" && <p className="col-span-2 text-xs text-warning-foreground">The {live.provider} meeting could not be removed automatically; delete it in {live.provider}.</p>}
             </dl>
             <DialogFooter className="gap-2">
               {detailHref && (
                 <Button variant="outline" asChild>
                   <Link href={detailHref(live)}>Open</Link>
+                </Button>
+              )}
+              {live.meetingLink && live.status === "Scheduled" && live.provider !== "Onsite" && (
+                <Button variant="outline" asChild>
+                  <a href={live.meetingLink} target="_blank" rel="noopener noreferrer">
+                    View Meeting
+                  </a>
                 </Button>
               )}
               {canManage && live.status === "Scheduled" && (

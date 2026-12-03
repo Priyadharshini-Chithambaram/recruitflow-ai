@@ -350,6 +350,12 @@ export interface Interview {
   mode: "Video" | "Onsite";
   provider: MeetingProvider;
   meetingLink?: string;
+  /** how the link was produced: by a provider API ('google' | 'zoom' | 'teams'), pasted ('manual'), or none */
+  meetingSource?: "none" | "manual" | "google" | "zoom" | "teams";
+  /** state of the provider-side meeting */
+  meetingStatus?: "none" | "created" | "updated" | "cancelled" | "cancel_failed";
+  /** AUTO_GENERATED = created through the provider's API; MANUAL = link pasted by HR */
+  linkSource?: "AUTO_GENERATED" | "MANUAL";
   status: "Scheduled" | "Completed" | "Cancelled";
   feedback: "Pending" | "Submitted";
   recommendationScore?: number;

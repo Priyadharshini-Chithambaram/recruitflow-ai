@@ -2,6 +2,7 @@
 
 import { DEFAULT_DEPARTMENT, DEPARTMENT_NAMES } from "@/lib/departments";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 import {
   AlertCircle,
@@ -12,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings2,
   Sparkles,
   Trash2,
   UserCheck,
@@ -118,7 +120,7 @@ interface InterviewerFormData {
   email: string;
   title: string;
   department: string;
-  experienceYears: number;
+  experienceYears: number | "";
   skills: string[];
   domains: string;
   bio: string;
@@ -128,12 +130,12 @@ interface InterviewerFormData {
 const emptyForm: InterviewerFormData = {
   name: "",
   email: "",
-  title: "Senior Engineer",
+  title: "",
   department: DEFAULT_DEPARTMENT,
-  experienceYears: 6,
-  skills: ["React", "TypeScript", "Node.js"],
-  domains: DEFAULT_DEPARTMENT,
-  bio: "Technical interviewer focused on architecture, problem solving, and system design.",
+  experienceYears: "",
+  skills: [],
+  domains: "",
+  bio: "",
   availability: defaultSlots,
 };
 
@@ -253,7 +255,7 @@ export default function InterviewersPage() {
       errors.email = "Valid email address is required";
     }
     if (!formData.title.trim()) errors.title = "Job title is required";
-    if (formData.experienceYears < 0) errors.experienceYears = "Experience cannot be negative";
+    if (formData.experienceYears !== "" && Number(formData.experienceYears) < 0) errors.experienceYears = "Experience cannot be negative";
     if (formData.skills.length === 0) errors.skills = "At least one skill is required";
     if (!formData.domains.trim()) errors.domains = "At least one domain is required";
 
@@ -277,7 +279,7 @@ export default function InterviewersPage() {
       email: formData.email.trim(),
       title: formData.title.trim(),
       department: formData.department,
-      experienceYears: Number(formData.experienceYears),
+      experienceYears: formData.experienceYears === "" ? 0 : Number(formData.experienceYears),
       skills: formData.skills,
       domains: formData.domains
         .split(",")
@@ -339,6 +341,11 @@ export default function InterviewersPage() {
         description="Interview panel, technical skills, published availability, and workload. Recommendations are used automatically when scheduling."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button asChild variant="outline" className="gap-1.5">
+              <Link href="/hr/meeting-providers">
+                <Settings2 className="size-4" /> Meeting Provider Settings
+              </Link>
+            </Button>
             <Button onClick={openCreateModal} className="gap-1.5">
               <Plus className="size-4" /> Add interviewer
             </Button>
@@ -569,7 +576,8 @@ export default function InterviewersPage() {
                   min={0}
                   max={50}
                   value={formData.experienceYears}
-                  onChange={(e) => setFormData({ ...formData, experienceYears: Number(e.target.value) })}
+                  onChange={(e) => setFormData({ ...formData, experienceYears: e.target.value === "" ? "" : Number(e.target.value) })}
+                  placeholder="e.g. 5"
                 />
               </Field>
             </div>
