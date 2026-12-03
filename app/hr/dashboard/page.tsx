@@ -97,9 +97,9 @@ export default function Dashboard() {
             <Link href="/hr/screening" className="inline-flex items-center gap-1.5 rounded-lg bg-navy-foreground/10 px-3 py-2 text-sm font-medium hover:bg-navy-foreground/20">
               Screening <ArrowUpRight className="size-4" />
             </Link>
-            <Link href="/hr/pipeline" className="inline-flex items-center gap-1.5 rounded-lg bg-navy-foreground/10 px-3 py-2 text-sm font-medium hover:bg-navy-foreground/20">
+            {/* <Link href="/hr/pipeline" className="inline-flex items-center gap-1.5 rounded-lg bg-navy-foreground/10 px-3 py-2 text-sm font-medium hover:bg-navy-foreground/20">
               Pipeline <ArrowUpRight className="size-4" />
-            </Link>
+            </Link> */}
           </div>
         </div>
       </div>

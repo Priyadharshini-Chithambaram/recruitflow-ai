@@ -39,7 +39,7 @@ import { ConfirmDialog, EmptyState, Field, FilterSelect, Initials, Panel, ScoreP
 import { SkillPicker } from "@/components/skill-picker";
 import { ResumeDownloadButton, ResumeReplaceButton, ResumeViewButton } from "@/components/resume-download-button";
 import { CandidatePhoto } from "@/components/candidate-photo";
-import { CancelInterviewDialog, RescheduleDialog, ScheduleInterviewDialog } from "@/components/schedule-dialog";
+import { CancelInterviewDialog, LinkSourceBadge, RescheduleDialog, ScheduleInterviewDialog } from "@/components/schedule-dialog";
 import { applicationActions, assessmentActions, candidateActions, sel, useDb, type InviteResult } from "@/lib/mock/store";
 import { MANUAL_TARGETS, MIN_REASON } from "@/lib/validation/candidate";
 import { REISSUE_LIMIT } from "@/lib/validation/portal";
@@ -325,7 +325,7 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
       return box(
         "border-success/30 bg-success/5",
         `Assessment passed (${result?.overall ?? "—"}%) — schedule the technical interview`,
-        "An interviewer will be recommended automatically.",
+        "Suitable interviewers are ranked by skill match and the best free one is picked automatically.",
         <Button size="sm" onClick={() => setSchedule("Technical")}>
           <CalendarPlus className="size-4" /> Schedule technical interview
         </Button>
@@ -866,12 +866,26 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
                                 {i.rescheduledFrom && ` · rescheduled from ${i.rescheduledFrom}`}
                                 {i.cancelReason && ` · ${i.cancelReason}`}
                               </p>
-                              {i.meetingLink && i.status === "Scheduled" && <p className="font-mono text-[11px] text-muted-foreground">{i.meetingLink} (mock)</p>}
+                              {i.meetingLink && i.status === "Scheduled" && (
+                                <span className="flex flex-wrap items-center gap-2">
+                                  <a href={i.meetingLink} target="_blank" rel="noopener noreferrer" className="break-all font-mono text-[11px] text-primary hover:underline">
+                                    {i.meetingLink}
+                                  </a>
+                                  <LinkSourceBadge source={i.linkSource} />
+                                </span>
+                              )}
                             </div>
                             <div className="flex items-center gap-2">
                               <StatusBadge value={i.status} />
                               {i.status === "Scheduled" && (
                                 <>
+                                  {i.meetingLink && (
+                                    <Button size="sm" variant="outline" asChild>
+                                      <a href={i.meetingLink} target="_blank" rel="noopener noreferrer">
+                                        View Meeting
+                                      </a>
+                                    </Button>
+                                  )}
                                   <Button size="sm" variant="outline" onClick={() => setResched(i)}>
                                     Reschedule
                                   </Button>
@@ -1056,6 +1070,8 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
                 setBusy(false);
                 if (!r.ok) return toast.error(r.error);
                 toast.success(`Moved to ${override}`);
+                // Moving to Technical opens the scheduler with suitable interviewers ranked for this candidate.
+                if (override === "Technical") setSchedule("Technical");
                 setOverride(null);
                 setMoveReason("");
               }}

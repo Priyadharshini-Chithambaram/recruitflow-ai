@@ -34,6 +34,7 @@ import {
   Clock,
   Send,
   MessageSquare,
+  Video,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -73,7 +74,6 @@ const nav: Record<Role, Group[]> = {
     },
     {
       title: "Interviews",
-      hidden: DEMO_HIDE_POST_ASSESSMENT,
       items: [
         { label: "Interview Calendar", slug: "calendar", icon: Calendar },
         { label: "Interviewers", slug: "interviewers", icon: UserCheck },
@@ -93,7 +93,8 @@ const nav: Record<Role, Group[]> = {
       title: "Administration",
       items: [
         { label: "Notifications", slug: "notifications", icon: Bell },
-        { label: "Activity & Audit Log", slug: "audit", icon: Activity },
+        // { label: "Activity & Audit Log", slug: "audit", icon: Activity },
+        // { label: "Meeting Providers", slug: "meeting-providers", icon: Video },
         { label: "Settings", slug: "settings", icon: Settings },
       ],
     },
@@ -120,7 +121,7 @@ const nav: Record<Role, Group[]> = {
       title: "Personal",
       items: [
         { label: "Notifications", slug: "notifications", icon: Bell },
-        { label: "My Availability", slug: "availability", icon: Calendar },
+        // { label: "My Availability", slug: "availability", icon: Calendar },
         { label: "My Profile", slug: "profile", icon: User },
         { label: "Settings", slug: "settings", icon: Settings },
       ],

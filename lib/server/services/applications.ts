@@ -83,6 +83,8 @@ export async function syncWorkflow(user: SessionUser, id: string, ev: WorkflowSy
     }
     if (role === "interviewer") {
       if (app.stage !== "Technical") throw new ApiError(403, "Interviewers can only update applications in the technical stage.");
+      const assigned = await tx.interview.count({ where: { applicationId: id, interviewerId: user.interviewerId ?? "__none__" } });
+      if (!assigned) throw new ApiError(403, "Forbidden");
       if (ev.patch.hrEvaluation !== undefined || ev.patch.decision !== undefined || ev.patch.rejectionReason !== undefined) throw new ApiError(403, "Forbidden");
       if (ev.patch.status && !["On Hold", "In Progress"].includes(ev.patch.status) && !to) throw new ApiError(403, "Forbidden");
     }

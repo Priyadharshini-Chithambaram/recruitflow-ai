@@ -13,7 +13,7 @@ export default function CalendarPage() {
     <>
       <PageHeader
         title="Interview calendar"
-        description="Click an interview to view the mock meeting link, reschedule or cancel. Meeting links are mock — no Google Meet / Zoom / Teams API is called."
+        description="All scheduled interviews. Click one to open its meeting link, reschedule or cancel; the candidate and interviewer are emailed about every change."
         actions={
           <>
             <Button variant="outline" onClick={() => setKind("HR")}>

@@ -7,13 +7,17 @@ import { Building2, ChevronLeft, ChevronRight, Link2, Video } from "lucide-react
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { StatusBadge } from "@/components/ui-kit";
-import { CancelInterviewDialog, RescheduleDialog } from "@/components/schedule-dialog";
+import { CancelInterviewDialog, LinkSourceBadge, RescheduleDialog } from "@/components/schedule-dialog";
 import { sel, useDb } from "@/lib/mock/store";
 import { DEMO_TODAY } from "@/lib/mock/logic";
 import type { Interview } from "@/lib/mock/types";
 import { cn } from "@/lib/utils";
 
 const hours = [9, 10, 11, 12, 13, 14, 15, 16, 17];
+const endTime = (i: Interview) => {
+  const m = Number(i.time.slice(0, 2)) * 60 + Number(i.time.slice(3, 5)) + i.duration;
+  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+};
 
 /** Week calendar shared by HR (all interviews, can reschedule/cancel) and interviewers (own interviews, read-only). */
 export function InterviewCalendar({ interviewerId, canManage, detailHref, showCancelled: initialCancelled = false }: { interviewerId?: string; canManage?: boolean; detailHref?: (i: Interview) => string; showCancelled?: boolean }) {
@@ -137,7 +141,7 @@ export function InterviewCalendar({ interviewerId, canManage, detailHref, showCa
               <div>
                 <dt className="text-xs text-muted-foreground">When</dt>
                 <dd>
-                  {live.date} · {live.time} ({live.duration}m)
+                  {live.date} · {live.time}–{endTime(live)} ({live.duration}m)
                 </dd>
               </div>
               <div>
@@ -145,7 +149,7 @@ export function InterviewCalendar({ interviewerId, canManage, detailHref, showCa
                 <dd>{live.interviewer}</dd>
               </div>
               <div>
-                <dt className="text-xs text-muted-foreground">Provider</dt>
+                <dt className="text-xs text-muted-foreground">Meeting provider</dt>
                 <dd>{live.provider}</dd>
               </div>
               <div>
@@ -156,20 +160,32 @@ export function InterviewCalendar({ interviewerId, canManage, detailHref, showCa
               </div>
               {live.meetingLink && live.provider !== "Onsite" && (
                 <div className="col-span-2">
-                  <dt className="text-xs text-muted-foreground">Meeting link (mock — not a real meeting)</dt>
+                  <dt className="flex items-center gap-2 text-xs text-muted-foreground">
+                    Meeting link <LinkSourceBadge source={live.linkSource} />
+                  </dt>
                   <dd className="flex items-center gap-1 break-all font-mono text-xs">
                     <Link2 className="size-3 shrink-0" />
-                    {live.meetingLink}
+                    <a href={live.meetingLink} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+                      {live.meetingLink}
+                    </a>
                   </dd>
                 </div>
               )}
               {live.rescheduledFrom && <p className="col-span-2 text-xs text-muted-foreground">Rescheduled from {live.rescheduledFrom}</p>}
               {live.cancelReason && <p className="col-span-2 text-xs text-muted-foreground">Cancelled: {live.cancelReason}</p>}
+              {live.meetingStatus === "cancel_failed" && <p className="col-span-2 text-xs text-warning-foreground">The {live.provider} meeting could not be removed automatically; delete it in {live.provider}.</p>}
             </dl>
             <DialogFooter className="gap-2">
               {detailHref && (
                 <Button variant="outline" asChild>
                   <Link href={detailHref(live)}>Open</Link>
+                </Button>
+              )}
+              {live.meetingLink && live.status === "Scheduled" && live.provider !== "Onsite" && (
+                <Button variant="outline" asChild>
+                  <a href={live.meetingLink} target="_blank" rel="noopener noreferrer">
+                    View Meeting
+                  </a>
                 </Button>
               )}
               {canManage && live.status === "Scheduled" && (

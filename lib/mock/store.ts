@@ -8,16 +8,15 @@
 // SWAP POINT: replace the action bodies with real API calls when a backend exists.
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { api, errorMessage } from "@/lib/api-client";
+import { ApiClientError, api, errorMessage } from "@/lib/api-client";
 import type { CandidateInputDTO, WorkflowSyncDTO } from "@/lib/validation/candidate";
+import type { Platform } from "@/lib/validation/interview";
 import {
   ASSESSMENT_PASS,
   DEMO_TODAY,
   SCREENING_THRESHOLD,
   addDaysISO,
-  findConflict,
   hash,
-  mockMeetingLink,
   nowStamp,
   screenCandidate,
   simulateCodeEvaluation,
@@ -42,7 +41,6 @@ import type {
   Interview,
   Interviewer,
   Job,
-  MeetingProvider,
   Offer,
   Question,
   Recommendation,
@@ -64,7 +62,7 @@ const STORAGE_KEY = "tf-mock-db";
  * optimistically and queued in a small outbox that is sent to /api/applications/:id/workflow,
  * where the server checks each transition. A rejected change is rolled back by refetching.
  */
-const REMOTE_KEYS = ["jobs", "candidates", "applications", "assessments", "questions", "challenges", "invitations", "results"] as const;
+const REMOTE_KEYS = ["jobs", "candidates", "applications", "assessments", "questions", "challenges", "invitations", "results", "interviews", "interviewers", "feedbacks"] as const;
 type RemoteKey = (typeof REMOTE_KEYS)[number];
 const remote: Partial<Pick<DbState, RemoteKey>> = {};
 let remoteReady = false;
@@ -124,12 +122,26 @@ function persist() {
 type Workspace = { candidates: Candidate[]; applications: Application[] };
 type AssessmentWorkspace = { assessments: Assessment[]; questions: Question[]; challenges: Challenge[]; invitations: Invitation[]; results: AssessmentResult[] };
 
+type InterviewWorkspace = { interviews: Interview[]; interviewers: Interviewer[]; feedbacks: Feedback[] };
+
+function setInterviewWorkspace(iw: InterviewWorkspace) {
+  remote.interviews = iw.interviews;
+  remote.interviewers = iw.interviewers;
+  remote.feedbacks = iw.feedbacks;
+}
+
 async function fetchRemote() {
-  const [jobs, ws, aw] = await Promise.all([api<Job[]>("/api/jobs"), api<Workspace>("/api/candidates/workspace"), api<AssessmentWorkspace>("/api/assessments/workspace")]);
+  const [jobs, ws, aw, iw] = await Promise.all([
+    api<Job[]>("/api/jobs"),
+    api<Workspace>("/api/candidates/workspace"),
+    api<AssessmentWorkspace>("/api/assessments/workspace"),
+    api<InterviewWorkspace>("/api/interviews/workspace"),
+  ]);
   remote.jobs = jobs;
   remote.candidates = ws.candidates;
   remote.applications = ws.applications;
   setAssessmentWorkspace(aw);
+  setInterviewWorkspace(iw);
   remoteReady = true;
   load();
   persist();
@@ -162,6 +174,16 @@ function setAssessmentWorkspace(aw: AssessmentWorkspace) {
 /** Re-read assessments, questions, challenges, invitations and results after a server mutation. */
 async function refreshAssessments() {
   setAssessmentWorkspace(await api<AssessmentWorkspace>("/api/assessments/workspace"));
+  persist();
+  remerge();
+}
+
+/** Re-read interviews, scorecards and interviewers plus candidates/applications (stage history) after a server mutation. */
+async function refreshInterviews() {
+  const [iw, ws] = await Promise.all([api<InterviewWorkspace>("/api/interviews/workspace"), api<Workspace>("/api/candidates/workspace")]);
+  setInterviewWorkspace(iw);
+  remote.candidates = ws.candidates;
+  remote.applications = ws.applications;
   persist();
   remerge();
 }
@@ -742,91 +764,39 @@ export const assessmentActions = {
 export interface ScheduleInput {
   applicationId: string;
   kind: "Technical" | "HR";
-  interviewerId: string;
+  interviewerId?: string;
   round: string;
   date: string;
   time: string;
   duration: number;
-  provider: MeetingProvider;
+  platform: Platform;
+  /** manual fallback link, sent only when the provider is not connected */
+  meetingLink?: string;
   recommendationScore?: number;
+}
+export type MailOutcome = { sent: true } | { sent: false; error: string };
+export type InterviewMutation =
+  | { ok: true; interview: Interview; emails: { candidate: MailOutcome; interviewer: MailOutcome }; meeting?: { cancelled: boolean; error?: string } }
+  /** code: 'provider_not_ready' (Case B) | 'meeting_failed' (Case C) | undefined */
+  | { ok: false; error: string; code?: string; provider?: string };
+
+/** Scheduling runs on the server (availability re-check, double-booking guard, emails); the store is refreshed after each change. */
+async function interviewCall(url: string, body: unknown): Promise<InterviewMutation> {
+  try {
+    const r = await api<{ interview: Interview; emails: { candidate: MailOutcome; interviewer: MailOutcome }; meeting?: { cancelled: boolean; error?: string } }>(url, { body });
+    await refreshInterviews().catch(() => undefined);
+    return { ok: true, ...r };
+  } catch (e) {
+    await refreshInterviews().catch(() => undefined);
+    const d = e instanceof ApiClientError ? (e.details as { code?: string; provider?: string } | undefined) : undefined;
+    return { ok: false, error: errorMessage(e), code: d?.code, provider: d?.provider };
+  }
 }
 
 export const interviewActions = {
-  schedule(input: ScheduleInput): { ok: boolean; error?: string; interview?: Interview } {
-    return commit((d) => {
-      const app = d.applications.find((a) => a.id === input.applicationId);
-      if (!app) return { ok: false, error: "Application not found." };
-      if (input.kind === "Technical" && !["Technical"].includes(app.stage)) return { ok: false, error: `Technical interviews can be scheduled once the assessment is passed (current stage: ${app.stage}).` };
-      if (input.kind === "HR" && app.stage !== "HR Round") return { ok: false, error: `HR interviews are scheduled in the HR Round (current stage: ${app.stage}).` };
-      if (input.date < DEMO_TODAY) return { ok: false, error: "Interview date cannot be in the past." };
-      const clash = findConflict(d.interviews, input.interviewerId, input.date, input.time, input.duration);
-      if (clash) return { ok: false, error: `Conflict: ${clash.interviewer} already has ${cName(d, clash.candidateId)} at ${clash.time} on ${clash.date}.` };
-      const candClash = d.interviews.find((i) => i.candidateId === app.candidateId && i.status === "Scheduled" && i.date === input.date && i.time === input.time);
-      if (candClash) return { ok: false, error: "The candidate already has an interview at that time." };
-      const id = nextId(d, "I", "I-");
-      const person = input.interviewerId === "HR-1" ? HR_NAME : (d.interviewers.find((x) => x.id === input.interviewerId)?.name ?? "");
-      const iv: Interview = {
-        id,
-        applicationId: app.id,
-        candidateId: app.candidateId,
-        interviewerId: input.interviewerId,
-        interviewer: person,
-        kind: input.kind,
-        round: input.round,
-        date: input.date,
-        time: input.time,
-        duration: input.duration,
-        mode: input.provider === "Onsite" ? "Onsite" : "Video",
-        provider: input.provider,
-        meetingLink: mockMeetingLink(input.provider, id + input.date + input.time),
-        status: "Scheduled",
-        feedback: "Pending",
-        recommendationScore: input.recommendationScore,
-        createdAt: nowStamp(),
-      };
-      d.interviews.push(iv);
-      app.history.push({ at: nowStamp(), stage: app.stage, note: `${input.round} scheduled with ${person} on ${input.date} ${input.time}`, actor: HR_NAME });
-      if (app.status === "On Hold") app.status = "In Progress";
-      syncCandidate(d, app.candidateId);
-      const name = cName(d, app.candidateId);
-      notify(d, { audience: "hr", kind: "interview_scheduled", title: "Interview scheduled", body: `${name} · ${input.round} with ${person} on ${input.date} at ${input.time} (${input.provider}).`, type: "info", link: `/hr/calendar` });
-      if (input.interviewerId !== "HR-1")
-        notify(d, { audience: input.interviewerId, kind: "interview_scheduled", title: "New interview assigned", body: `${name} · ${input.round} on ${input.date} at ${input.time} (${input.provider}).`, type: "info", link: `/interviewer/interviews/${id}` });
-      log(d, HR_NAME, "Scheduled interview", `${name} · ${input.round} with ${person}`, { candidateId: app.candidateId, applicationId: app.id });
-      return { ok: true, interview: iv };
-    });
-  },
-  reschedule(id: string, date: string, time: string): { ok: boolean; error?: string } {
-    return commit((d) => {
-      const iv = d.interviews.find((i) => i.id === id);
-      if (!iv) return { ok: false, error: "Interview not found." };
-      if (iv.status !== "Scheduled") return { ok: false, error: "Only scheduled interviews can be rescheduled." };
-      if (date < DEMO_TODAY) return { ok: false, error: "New date cannot be in the past." };
-      const clash = findConflict(d.interviews, iv.interviewerId, date, time, iv.duration, id);
-      if (clash) return { ok: false, error: `Conflict with ${cName(d, clash.candidateId)} at ${clash.time}.` };
-      iv.rescheduledFrom = `${iv.date} ${iv.time}`;
-      iv.date = date;
-      iv.time = time;
-      iv.meetingLink = mockMeetingLink(iv.provider, id + date + time);
-      const name = cName(d, iv.candidateId);
-      notify(d, { audience: "hr", kind: "interview_rescheduled", title: "Interview rescheduled", body: `${name} · ${iv.round} moved to ${date} ${time}.`, type: "info", link: "/hr/calendar" });
-      if (iv.interviewerId !== "HR-1") notify(d, { audience: iv.interviewerId, kind: "interview_rescheduled", title: "Interview rescheduled", body: `${name} · ${iv.round} moved to ${date} ${time}.`, type: "info", link: `/interviewer/interviews/${id}` });
-      log(d, HR_NAME, "Rescheduled interview", `${name} · ${iv.rescheduledFrom} → ${date} ${time}`, { candidateId: iv.candidateId, applicationId: iv.applicationId });
-      return { ok: true };
-    });
-  },
-  cancel(id: string, reason: string) {
-    commit((d) => {
-      const iv = d.interviews.find((i) => i.id === id);
-      if (!iv || iv.status !== "Scheduled") return;
-      iv.status = "Cancelled";
-      iv.cancelReason = reason;
-      const name = cName(d, iv.candidateId);
-      notify(d, { audience: "hr", kind: "interview_cancelled", title: "Interview cancelled", body: `${name} · ${iv.round} on ${iv.date} was cancelled. ${reason}`, type: "warning", link: "/hr/calendar" });
-      if (iv.interviewerId !== "HR-1") notify(d, { audience: iv.interviewerId, kind: "interview_cancelled", title: "Interview cancelled", body: `${name} · ${iv.round} on ${iv.date} ${iv.time} was cancelled.`, type: "warning" });
-      log(d, HR_NAME, "Cancelled interview", `${name} · ${iv.round} (${reason || "no reason"})`, { candidateId: iv.candidateId, applicationId: iv.applicationId });
-    });
-  },
+  schedule: (input: ScheduleInput) => interviewCall("/api/interviews", input),
+  reschedule: (id: string, input: { date: string; time: string; duration: number; platform?: Platform; meetingLink?: string }) => interviewCall(`/api/interviews/${id}/reschedule`, input),
+  cancel: (id: string, reason: string) => interviewCall(`/api/interviews/${id}/cancel`, { reason }),
 };
 
 export interface FeedbackInput {
@@ -844,37 +814,14 @@ export const canEditFeedback = (d: DbState, f: Feedback) => {
 };
 
 export const feedbackActions = {
-  submit(interviewId: string, input: FeedbackInput): { ok: boolean; error?: string } {
-    return commit((d) => {
-      const iv = d.interviews.find((i) => i.id === interviewId);
-      if (!iv) return { ok: false, error: "Interview not found." };
-      if (iv.status === "Cancelled") return { ok: false, error: "This interview was cancelled." };
-      if (iv.date > DEMO_TODAY) return { ok: false, error: "Feedback can be submitted once the interview has taken place." };
-      const app = d.applications.find((a) => a.id === iv.applicationId);
-      const overall = Math.round((input.ratings.reduce((a, r) => a + r.score, 0) / Math.max(1, input.ratings.length)) * 10) / 10;
-      const existing = d.feedbacks.find((f) => f.interviewId === interviewId);
-      if (existing) {
-        if (!canEditFeedback(d, existing)) return { ok: false, error: "Feedback is locked after the final decision." };
-        Object.assign(existing, input, { overall, updatedAt: nowStamp() });
-      } else {
-        d.feedbacks.unshift({ id: nextId(d, "F", "F-"), interviewId, applicationId: iv.applicationId, candidateId: iv.candidateId, interviewerId: iv.interviewerId, interviewer: iv.interviewer, round: iv.round, ...input, overall, submittedAt: DEMO_TODAY });
-      }
-      iv.status = "Completed";
-      iv.feedback = "Submitted";
-      const name = cName(d, iv.candidateId);
-      const positive = input.recommendation === "Hire" || input.recommendation === "Strong Hire";
-      if (app && !existing && app.stage === "Technical") {
-        if (positive) setStage(d, app, "HR Round", `Technical feedback: ${input.recommendation} (${overall}/5)`, iv.interviewer);
-        else {
-          app.status = "On Hold";
-          app.history.push({ at: nowStamp(), stage: app.stage, note: `Technical feedback: ${input.recommendation} — awaiting HR decision`, actor: iv.interviewer });
-          syncCandidate(d, app.candidateId);
-        }
-      }
-      notify(d, { audience: "hr", kind: "feedback", title: existing ? "Feedback updated" : "Interview feedback submitted", body: `${iv.interviewer} rated ${name} ${overall}/5 · ${input.recommendation}.`, type: positive ? "success" : "warning", link: `/hr/candidates/${iv.candidateId}` });
-      log(d, iv.interviewer, existing ? "Updated feedback" : "Submitted feedback", `${name} · ${iv.round} (${input.recommendation})`, { candidateId: iv.candidateId, applicationId: iv.applicationId });
+  async submit(interviewId: string, input: FeedbackInput): Promise<{ ok: boolean; error?: string }> {
+    try {
+      await api(`/api/interviews/${interviewId}/feedback`, { body: input });
+      await refreshInterviews().catch(() => undefined);
       return { ok: true };
-    });
+    } catch (e) {
+      return { ok: false, error: errorMessage(e) };
+    }
   },
 };
 
@@ -961,84 +908,20 @@ export const challengeActions = {
   },
 };
 
-export type InterviewerInput = Omit<Interviewer, "id">;
+/** The signed-in interviewer edits their own profile and availability (HR manages profiles on /hr/interviewers). */
+async function saveMyInterviewer(patch: { skills?: string[]; bio?: string; availability?: string[] }): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const iv = await api<Interviewer>("/api/me/interviewer", { method: "PATCH", body: patch });
+    upsertRemote("interviewers", iv);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: errorMessage(e) };
+  }
+}
 
 export const interviewerActions = {
-  create(input: InterviewerInput) {
-    return commit((d) => {
-      const maxIv = d.interviewers.reduce((max, iv) => {
-        const num = parseInt(iv.id.replace(/\D/g, ""), 10);
-        return isNaN(num) ? max : Math.max(max, num);
-      }, 0);
-      const n = Math.max(d.counters["IV"] ?? 0, maxIv) + 1;
-      d.counters["IV"] = n;
-      const id = `IV-${n}`;
-
-      const iv: Interviewer = {
-        ...input,
-        id,
-      };
-      d.interviewers.unshift(iv);
-      d.users.push({
-        id: `U-${id}`,
-        name: iv.name,
-        email: iv.email,
-        title: iv.title,
-        role: "interviewer",
-        interviewerId: id,
-      });
-      log(d, HR_NAME, "Added interviewer", `${iv.name} · ${iv.title} (${iv.department})`);
-      return iv;
-    });
-  },
-  update(id: string, patch: Partial<InterviewerInput>) {
-    return commit((d) => {
-      const iv = d.interviewers.find((x) => x.id === id);
-      if (!iv) return null;
-      Object.assign(iv, patch);
-      const u = d.users.find((user) => user.interviewerId === id);
-      if (u) {
-        if (patch.name) u.name = patch.name;
-        if (patch.email) u.email = patch.email;
-        if (patch.title) u.title = patch.title;
-      }
-      log(d, HR_NAME, "Updated interviewer profile", iv.name);
-      return iv;
-    });
-  },
-  remove(id: string): { ok: boolean; error?: string } {
-    return commit((d) => {
-      const pendingInterviews = d.interviews.filter(
-        (i) => i.interviewerId === id && (i.status === "Scheduled" || i.feedback === "Pending")
-      );
-      if (pendingInterviews.length > 0) {
-        return {
-          ok: false,
-          error: `Cannot delete: ${pendingInterviews.length} pending or scheduled interview(s) are assigned to this interviewer. Please reassign or complete them before deleting.`,
-        };
-      }
-      const iv = d.interviewers.find((x) => x.id === id);
-      const name = iv?.name ?? id;
-      d.interviewers = d.interviewers.filter((x) => x.id !== id);
-      d.users = d.users.filter((user) => user.interviewerId !== id);
-      log(d, HR_NAME, "Removed interviewer", name);
-      return { ok: true };
-    });
-  },
-  setAvailability(id: string, slots: string[]) {
-    commit((d) => {
-      const iv = d.interviewers.find((x) => x.id === id);
-      if (!iv) return;
-      iv.availability = slots;
-      log(d, iv.name, "Updated availability", `${slots.length} weekly slots`);
-    });
-  },
-  updateProfile(id: string, patch: { skills?: string[]; domains?: string[]; bio?: string; maxPerWeek?: number }) {
-    commit((d) => {
-      const iv = d.interviewers.find((x) => x.id === id);
-      if (iv) Object.assign(iv, patch);
-    });
-  },
+  setAvailability: (slots: string[]) => saveMyInterviewer({ availability: slots }),
+  updateProfile: (patch: { skills?: string[]; bio?: string }) => saveMyInterviewer(patch),
 };
 
 export const notificationActions = {
