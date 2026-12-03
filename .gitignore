@@ -61,3 +61,6 @@ scripts/
 .env.staging
 .env.staging.example
 .neon
+
+# local DB backups (contain candidate PII)
+/backups
