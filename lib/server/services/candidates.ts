@@ -91,17 +91,12 @@ const withRels = { notes: { orderBy: { at: "desc" } }, applications: { include: 
 
 /* ------------------------------ access scoping ------------------------------ */
 /**
- * HR sees everything. An interviewer sees only candidates they interview: an interview assigned
- * to them in the database, or an application currently in an interview stage (interviews created in
- * the not-yet-migrated scheduling module are still held in the browser). Internal notes and the HR
- * evaluation are never sent to interviewers.
+ * HR sees everything. An interviewer sees only candidates they are (or were) assigned to interview;
+ * other interviewers' candidates stay hidden. Internal notes and the HR evaluation are never sent to
+ * interviewers.
  */
 export function interviewerScope(interviewerId: string): Prisma.CandidateWhereInput {
-  return {
-    applications: {
-      some: { OR: [{ interviews: { some: { interviewerId } } }, { stage: { in: ["Technical", "HR Round"] } }] },
-    },
-  };
+  return { applications: { some: { interviews: { some: { interviewerId } } } } };
 }
 
 export async function workspace(user: SessionUser): Promise<{ candidates: Candidate[]; applications: Application[] }> {

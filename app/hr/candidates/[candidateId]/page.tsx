@@ -325,7 +325,7 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
       return box(
         "border-success/30 bg-success/5",
         `Assessment passed (${result?.overall ?? "—"}%) — schedule the technical interview`,
-        "An interviewer will be recommended automatically.",
+        "Suitable interviewers are ranked by skill match and the best free one is picked automatically.",
         <Button size="sm" onClick={() => setSchedule("Technical")}>
           <CalendarPlus className="size-4" /> Schedule technical interview
         </Button>
@@ -866,7 +866,11 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
                                 {i.rescheduledFrom && ` · rescheduled from ${i.rescheduledFrom}`}
                                 {i.cancelReason && ` · ${i.cancelReason}`}
                               </p>
-                              {i.meetingLink && i.status === "Scheduled" && <p className="font-mono text-[11px] text-muted-foreground">{i.meetingLink} (mock)</p>}
+                              {i.meetingLink && i.status === "Scheduled" && (
+                                <a href={i.meetingLink} target="_blank" rel="noopener noreferrer" className="block break-all font-mono text-[11px] text-primary hover:underline">
+                                  {i.meetingLink}
+                                </a>
+                              )}
                             </div>
                             <div className="flex items-center gap-2">
                               <StatusBadge value={i.status} />
@@ -1056,6 +1060,8 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
                 setBusy(false);
                 if (!r.ok) return toast.error(r.error);
                 toast.success(`Moved to ${override}`);
+                // Moving to Technical opens the scheduler with suitable interviewers ranked for this candidate.
+                if (override === "Technical") setSchedule("Technical");
                 setOverride(null);
                 setMoveReason("");
               }}

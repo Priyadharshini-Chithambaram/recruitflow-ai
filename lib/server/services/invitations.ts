@@ -112,7 +112,8 @@ export async function invitationWorkspace(user: SessionUser) {
   await sweepOverdue();
   if (user.role === "interviewer") {
     const results = await prisma.assessmentResult.findMany({
-      where: { application: { OR: [{ stage: { in: ["Technical", "HR Round"] } }, ...(user.interviewerId ? [{ interviews: { some: { interviewerId: user.interviewerId } } }] : [])] } },
+      // Only results of applications this interviewer is assigned to interview.
+      where: { application: { interviews: { some: { interviewerId: user.interviewerId ?? "__none__" } } } },
       include: { application: { select: { candidateId: true } } },
       orderBy: { submittedAt: "asc" },
     });

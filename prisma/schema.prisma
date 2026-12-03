@@ -29,6 +29,12 @@ model User {
   failedLogins  Int          @default(0)
   lockedUntil   DateTime?    @db.Timestamptz(3)
   lastLoginAt   DateTime?    @db.Timestamptz(3)
+  /// Account activation for invited staff (interviewers added by HR). The account stays inactive
+  /// until the invitee sets a password. Only a SHA-256 hash of the emailed token is stored.
+  activationTokenHash String?   @unique
+  activationExpiresAt DateTime? @db.Timestamptz(3)
+  activationSentAt    DateTime? @db.Timestamptz(3)
+  activatedAt         DateTime? @db.Timestamptz(3)
   interviewerId String?      @unique
   interviewer   Interviewer? @relation(fields: [interviewerId], references: [id], onDelete: SetNull)
   createdAt     DateTime     @default(now()) @db.Timestamptz(3)
