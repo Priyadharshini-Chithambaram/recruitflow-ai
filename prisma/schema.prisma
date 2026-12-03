@@ -443,6 +443,12 @@ model Interview {
   meetingLink         String?
   /// 'none' | 'manual' | 'google' | 'zoom' | 'teams' — how the link was produced
   meetingSource       String      @default("none")
+  /// id of the meeting at the provider (Zoom meeting id, Meet conference id, Teams online-meeting id)
+  providerMeetingId   String?
+  /// calendar event id at the provider (Google Calendar / Outlook event), used to update or cancel the meeting
+  providerEventId     String?
+  /// 'none' | 'created' | 'updated' | 'cancelled' | 'cancel_failed' — state of the provider-side meeting
+  meetingStatus       String      @default("none")
   status              String      @default("Scheduled") // Scheduled | Completed | Cancelled
   feedback            String      @default("Pending") // Pending | Submitted
   recommendationScore Int?
@@ -557,4 +563,22 @@ model OrgSettings {
   timeZone    String   @default("Asia/Kolkata (UTC+5:30)")
   updatedAt   DateTime @updatedAt @db.Timestamptz(3)
   updatedBy   String   @default("")
+}
+
+/// Video-meeting provider connection (one row per provider), edited on HR → Meeting Providers.
+/// `secrets` is AES-256-GCM ciphertext (lib/server/crypto.ts) of the credentials and OAuth tokens;
+/// it is never sent to the browser.
+model MeetingProviderConfig {
+  /// 'google' | 'zoom' | 'teams'
+  provider         String    @id
+  enabled          Boolean   @default(false)
+  secrets          String    @default("")
+  /// 'not_connected' | 'connected' | 'error'
+  status           String    @default("not_connected")
+  statusMessage    String    @default("")
+  /// account the meetings are created under (Google account email, Zoom user, Teams organizer mailbox)
+  connectedAccount String    @default("")
+  lastCheckedAt    DateTime? @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @db.Timestamptz(3)
+  updatedBy        String    @default("")
 }

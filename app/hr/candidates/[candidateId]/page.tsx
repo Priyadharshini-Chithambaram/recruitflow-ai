@@ -39,7 +39,7 @@ import { ConfirmDialog, EmptyState, Field, FilterSelect, Initials, Panel, ScoreP
 import { SkillPicker } from "@/components/skill-picker";
 import { ResumeDownloadButton, ResumeReplaceButton, ResumeViewButton } from "@/components/resume-download-button";
 import { CandidatePhoto } from "@/components/candidate-photo";
-import { CancelInterviewDialog, RescheduleDialog, ScheduleInterviewDialog } from "@/components/schedule-dialog";
+import { CancelInterviewDialog, LinkSourceBadge, RescheduleDialog, ScheduleInterviewDialog } from "@/components/schedule-dialog";
 import { applicationActions, assessmentActions, candidateActions, sel, useDb, type InviteResult } from "@/lib/mock/store";
 import { MANUAL_TARGETS, MIN_REASON } from "@/lib/validation/candidate";
 import { REISSUE_LIMIT } from "@/lib/validation/portal";
@@ -867,15 +867,25 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
                                 {i.cancelReason && ` · ${i.cancelReason}`}
                               </p>
                               {i.meetingLink && i.status === "Scheduled" && (
-                                <a href={i.meetingLink} target="_blank" rel="noopener noreferrer" className="block break-all font-mono text-[11px] text-primary hover:underline">
-                                  {i.meetingLink}
-                                </a>
+                                <span className="flex flex-wrap items-center gap-2">
+                                  <a href={i.meetingLink} target="_blank" rel="noopener noreferrer" className="break-all font-mono text-[11px] text-primary hover:underline">
+                                    {i.meetingLink}
+                                  </a>
+                                  <LinkSourceBadge source={i.linkSource} />
+                                </span>
                               )}
                             </div>
                             <div className="flex items-center gap-2">
                               <StatusBadge value={i.status} />
                               {i.status === "Scheduled" && (
                                 <>
+                                  {i.meetingLink && (
+                                    <Button size="sm" variant="outline" asChild>
+                                      <a href={i.meetingLink} target="_blank" rel="noopener noreferrer">
+                                        View Meeting
+                                      </a>
+                                    </Button>
+                                  )}
                                   <Button size="sm" variant="outline" onClick={() => setResched(i)}>
                                     Reschedule
                                   </Button>

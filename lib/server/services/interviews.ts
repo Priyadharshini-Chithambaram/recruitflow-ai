@@ -1,4 +1,5 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import type { z } from "zod";
 import type { Feedback, Interview, Interviewer } from "@/lib/mock/types";
@@ -10,6 +11,7 @@ import {
   addDaysIso,
   fromMin,
   isWorkingDay,
+  meetingLinkError,
   nextWorkingDay,
   overlaps,
   slotError,
@@ -20,7 +22,12 @@ import {
   type myInterviewerSchema,
   type rescheduleSchema,
   type scheduleSchema,
+  type LinkSource,
+  type Platform,
 } from "@/lib/validation/interview";
+import { PROVIDER_LABEL, isProviderIdLike, providerIdOf, type ProviderId } from "@/lib/validation/meeting-providers";
+import { ProviderError, cancelMeeting, createMeeting, providerReadiness, tryReadyProvider, updateMeeting } from "./meeting-providers";
+import type { MeetingSpec } from "../meetings/providers";
 import { prisma, transaction } from "../db";
 import { audit } from "../audit";
 import { ApiError } from "../errors";
@@ -47,6 +54,9 @@ const ivInclude = {
 } satisfies Prisma.InterviewInclude;
 type IvRow = Prisma.InterviewGetPayload<{ include: typeof ivInclude }>;
 
+/** AUTO_GENERATED = created through a provider API; MANUAL = URL pasted by HR. */
+const linkSourceOf = (meetingSource: string): LinkSource | undefined => (isProviderIdLike(meetingSource) ? "AUTO_GENERATED" : meetingSource === "manual" ? "MANUAL" : undefined);
+
 function toInterview(r: IvRow): Interview {
   const z = utcToZoned(r.startsAt, r.timezone || TZ);
   return {
@@ -63,6 +73,9 @@ function toInterview(r: IvRow): Interview {
     mode: r.mode as Interview["mode"],
     provider: r.provider as Interview["provider"],
     meetingLink: r.meetingLink ?? undefined,
+    meetingSource: r.meetingSource as Interview["meetingSource"],
+    meetingStatus: r.meetingStatus as Interview["meetingStatus"],
+    linkSource: linkSourceOf(r.meetingSource),
     status: r.status as Interview["status"],
     feedback: r.feedback as Interview["feedback"],
     recommendationScore: r.recommendationScore ?? undefined,
@@ -301,13 +314,13 @@ export async function findAvailability(user: SessionUser, q: z.infer<typeof avai
     const r = ranked.find((x) => x.id === pick!.host.key)!;
     const rank = ranked.filter((x) => x.suitable).indexOf(r) + 1;
     const notes: string[] = [];
-    if (date !== q.date) notes.push(isWorkingDay(q.date) ? `No suitable interviewer was free on ${q.date}; moved to the next working day.` : `${q.date} is not a working day; moved to the next working day.`);
-    else if (pick.time !== q.time) notes.push(`No suitable interviewer was free at ${q.time}; this is the nearest free slot.`);
+    // if (date !== q.date) notes.push(isWorkingDay(q.date) ? `No suitable interviewer was free on ${q.date}; moved to the next working day.` : `${q.date} is not a working day; moved to the next working day.`);
+    if (pick.time !== q.time) notes.push(`No suitable interviewer was free at ${q.time}; this is the nearest free slot.`);
     else if (rank > 1) notes.push(`Higher-ranked interviewers are booked at ${q.time}; #${rank} is free.`);
     const fullDay = await dayView(hostsAll, app.candidateId, date, q.duration, q.excludeInterviewId);
     return {
       ...base,
-      suggestion: { interviewerId: r.id, interviewerName: r.name, score: r.score, rank, date, time: pick.time, end: fromMin(toMin(pick.time) + q.duration), note: notes[0] ?? "Requested slot is free with the best-matching interviewer." },
+      suggestion: { interviewerId: r.id, interviewerName: r.name, score: r.score, rank, date, time: pick.time, end: fromMin(toMin(pick.time) + q.duration), note: notes[0] ?? "" },
       message: null,
       day: fullDay,
       requestedDay: date === q.date ? fullDay : await dayView(hostsAll, app.candidateId, q.date, q.duration, q.excludeInterviewId),
@@ -354,18 +367,86 @@ async function resolveHost(user: SessionUser, kind: "Technical" | "HR", intervie
   return { ...interviewerHost(iv.id, iv.name), email: iv.email };
 }
 
+/* ------------------------------- provider meetings ------------------------------- */
+const meetingSpec = (row: { round: string; candidate: string; job: string; host: string }, startsAt: Date, endsAt: Date): MeetingSpec => ({
+  title: `${row.round}: ${row.candidate} · ${row.job}`,
+  description: `TalentFlow ${row.round} for the ${row.job} role.\nCandidate: ${row.candidate}\nInterviewer: ${row.host}`,
+  startsAt,
+  endsAt,
+  timezone: TZ,
+  requestId: randomUUID(),
+});
+
+function providerFor(platform: string): ProviderId {
+  const id = providerIdOf(platform);
+  if (!id) throw new ApiError(400, "Pick a meeting provider.");
+  return id;
+}
+
+/** A provider meeting that couldn't be created/updated: nothing was saved and no emails were sent. */
+function meetingFailed(id: ProviderId, e: unknown, what: "scheduled" | "rescheduled") {
+  if (!(e instanceof ProviderError)) return e;
+  return new ApiError(502, `Couldn't ${what === "scheduled" ? "create" : "update"} the ${PROVIDER_LABEL[id]} meeting. ${e.message.replace(/\.?$/, ".")} The interview was not ${what} and no emails were sent. Retry, or choose another connected provider.`, { code: "meeting_failed", provider: id });
+}
+
+/** The link must be a real https link on the provider's domain before anything is saved or emailed. */
+function assertJoinUrl(platform: Platform, url: string | null | undefined): string {
+  if (!url || meetingLinkError(platform, url)) throw new ProviderError(`${platform} returned an invalid meeting link.`);
+  return url;
+}
+
+/**
+ * Decides how the meeting link is produced. Provider connected → AUTO_GENERATED through its API (any pasted
+ * link is ignored). Not connected → MANUAL: the pasted link is required and must be a valid https link on
+ * that provider's domain; `keep` is an existing manual link that may be reused when rescheduling.
+ */
+async function linkPlan(platform: Platform, pasted: string | undefined, keep?: string | null) {
+  const pid = providerFor(platform);
+  const secrets = await tryReadyProvider(pid);
+  if (secrets) return { source: "AUTO_GENERATED" as const, pid, secrets };
+  const url = pasted?.trim() || keep?.trim() || "";
+  if (!url) {
+    const r = (await providerReadiness()).find((x) => x.id === pid)!;
+    throw new ApiError(400, `${r.message} Or paste a ${platform} meeting link created outside TalentFlow.`, { code: "meeting_link_required", provider: pid, fieldErrors: { meetingLink: [`Paste the ${platform} meeting link (${platform} is not connected, so it can't be generated).`] } });
+  }
+  const err = meetingLinkError(platform, url);
+  if (err) throw new ApiError(400, err, { code: "invalid_meeting_link", fieldErrors: { meetingLink: [err] } });
+  return { source: "MANUAL" as const, pid, url };
+}
+
 export async function scheduleInterview(user: SessionUser, input: z.infer<typeof scheduleSchema>, ip?: string | null) {
   const app = await loadApplication(input.applicationId);
   if (input.kind === "Technical" && app.stage !== "Technical") throw new ApiError(409, `Technical interviews are scheduled in the Technical stage (current stage: ${app.stage}).`);
   if (input.kind === "HR" && app.stage !== "HR Round") throw new ApiError(409, `HR interviews are scheduled in the HR Round (current stage: ${app.stage}).`);
   assertSlot(input.date, input.time, input.duration);
   const host = await resolveHost(user, input.kind, input.interviewerId);
+  const plan = await linkPlan(input.platform, input.meetingLink);
+  const pid = plan.pid;
   const startsAt = zonedToUtc(input.date, input.time, TZ);
   const endsAt = new Date(startsAt.getTime() + input.duration * 60_000);
+
+  // Check before calling the provider so a taken slot doesn't create (and then delete) a meeting.
+  const open = await prisma.interview.findFirst({ where: { applicationId: app.id, kind: input.kind, status: "Scheduled" }, select: { id: true } });
+  if (open) throw new ApiError(409, `A ${input.kind.toLowerCase()} interview is already scheduled for this application. Reschedule or cancel it instead.`);
+  await assertFree(prisma, host, app.candidateId, startsAt, endsAt);
+
+  // AUTO: the provider creates the meeting; on failure nothing is saved and nobody is emailed.
+  // MANUAL: no API call, the validated pasted URL is used as is.
+  let meeting: { meetingId: string | null; eventId: string | null; joinUrl: string };
+  if (plan.source === "MANUAL") meeting = { meetingId: null, eventId: null, joinUrl: plan.url };
+  else try {
+    const created = await createMeeting(pid, plan.secrets, meetingSpec({ round: input.round, candidate: app.candidate.name, job: app.job.title, host: host.name }, startsAt, endsAt));
+    meeting = { ...created, joinUrl: assertJoinUrl(input.platform, created.joinUrl) };
+  } catch (e) {
+    log.warn("meeting creation failed", { provider: pid, applicationId: app.id, err: e instanceof Error ? e.message : String(e) });
+    await audit(prisma, user, "Meeting creation failed", `${app.candidate.name} · ${PROVIDER_LABEL[pid]}: ${e instanceof Error ? e.message : "unknown error"}`.slice(0, 500), { candidateId: app.candidateId, applicationId: app.id, ip });
+    throw meetingFailed(pid, e, "scheduled");
+  }
 
   let id: string;
   try {
     id = await transaction(async (tx) => {
+      // Re-validated inside the transaction (plus the exclusion constraint) in case someone booked meanwhile.
       const open = await tx.interview.findFirst({ where: { applicationId: app.id, kind: input.kind, status: "Scheduled" }, select: { id: true } });
       if (open) throw new ApiError(409, `A ${input.kind.toLowerCase()} interview is already scheduled for this application. Reschedule or cancel it instead.`);
       await assertFree(tx, host, app.candidateId, startsAt, endsAt);
@@ -381,18 +462,26 @@ export async function scheduleInterview(user: SessionUser, input: z.infer<typeof
           duration: input.duration,
           mode: "Video",
           provider: input.platform,
-          meetingLink: input.meetingLink.trim(),
-          meetingSource: "manual",
+          meetingLink: meeting.joinUrl,
+          meetingSource: plan.source === "AUTO_GENERATED" ? pid : "manual",
+          providerMeetingId: meeting.meetingId,
+          providerEventId: meeting.eventId,
+          meetingStatus: plan.source === "AUTO_GENERATED" ? "created" : "none",
           recommendationScore: input.recommendationScore ?? null,
         },
       });
-      const note = `${input.round} scheduled with ${host.name} on ${input.date} ${input.time}–${fromMin(toMin(input.time) + input.duration)} (${input.platform})`;
+      const note = `${input.round} scheduled with ${host.name} on ${input.date} ${input.time}–${fromMin(toMin(input.time) + input.duration)} (${input.platform}, ${plan.source === "AUTO_GENERATED" ? "link auto-generated" : "manual link"})`;
       await tx.stageEvent.create({ data: { applicationId: app.id, stage: app.stage, note, actor: user.name } });
       if (app.status === "On Hold") await tx.application.update({ where: { id: app.id }, data: { status: "In Progress" } });
       await audit(tx, user, "Scheduled interview", `${app.candidate.name} · ${note}`, { candidateId: app.candidateId, applicationId: app.id, ip });
       return iv.id;
     });
   } catch (e) {
+    // The booking didn't persist: remove the meeting we just created so it isn't left orphaned.
+    if (plan.source === "AUTO_GENERATED") {
+      const undo = await cancelMeeting(pid, { meetingId: meeting.meetingId, eventId: meeting.eventId });
+      if (!undo.ok) log.warn("orphaned provider meeting", { provider: pid, meetingId: meeting.meetingId, err: undo.error });
+    }
     if (isOverlapViolation(e)) throw overlapError(host.name);
     throw e;
   }
@@ -411,30 +500,78 @@ async function loadScheduled(id: string) {
 const hostOf = (row: IvRow): Host =>
   row.interviewerId ? interviewerHost(row.interviewerId, row.interviewer?.name ?? "The interviewer") : { key: HR_HOST, name: row.hostUser?.name ?? "HR", where: { hostUserId: row.hostUserId } };
 
+/** Provider meeting stored on the interview, if it was created through a provider API. */
+const meetingOf = (row: IvRow) =>
+  isProviderIdLike(row.meetingSource) && (row.providerMeetingId || row.providerEventId) ? { pid: row.meetingSource, ids: { meetingId: row.providerMeetingId, eventId: row.providerEventId } } : null;
+
 export async function rescheduleInterview(user: SessionUser, id: string, input: z.infer<typeof rescheduleSchema>, ip?: string | null) {
   const row = await loadScheduled(id);
   assertSlot(input.date, input.time, input.duration);
   const host = hostOf(row);
+  const platform = (input.platform ?? row.provider) as Platform;
+  // A manual link already on this interview (same platform) can be kept when the provider is still not connected.
+  const plan = await linkPlan(platform, input.meetingLink, row.meetingSource === "manual" && row.provider === platform ? row.meetingLink : null);
+  const pid = plan.pid;
   const startsAt = zonedToUtc(input.date, input.time, TZ);
   const endsAt = new Date(startsAt.getTime() + input.duration * 60_000);
   const old = toInterview(row);
   const previous = `${old.date} ${old.time}`;
+  await assertFree(prisma, host, row.application.candidateId, startsAt, endsAt, id);
+
+  // Same provider → move the existing meeting; otherwise (new provider, or a legacy pasted link) create one.
+  const existing = meetingOf(row);
+  const spec = (s: Date, e: Date) => meetingSpec({ round: row.round, candidate: row.application.candidate.name, job: row.application.job.title, host: host.name }, s, e);
+  let meeting: { meetingId: string | null; eventId: string | null; joinUrl: string; created: boolean };
+  const secrets = plan.source === "AUTO_GENERATED" ? plan.secrets : null;
+  if (!secrets) meeting = { meetingId: null, eventId: null, joinUrl: (plan as { url: string }).url, created: false };
+  else try {
+    if (existing && existing.pid === pid) {
+      const r = await updateMeeting(pid, secrets, existing.ids, spec(startsAt, endsAt));
+      meeting = { meetingId: r.meetingId ?? existing.ids.meetingId, eventId: existing.ids.eventId, joinUrl: assertJoinUrl(platform, r.joinUrl ?? row.meetingLink), created: false };
+    } else {
+      const r = await createMeeting(pid, secrets, spec(startsAt, endsAt));
+      meeting = { ...r, joinUrl: assertJoinUrl(platform, r.joinUrl), created: true };
+    }
+  } catch (e) {
+    log.warn("meeting update failed", { provider: pid, interviewId: id, err: e instanceof Error ? e.message : String(e) });
+    throw meetingFailed(pid, e, "rescheduled");
+  }
+
   try {
     await transaction(async (tx) => {
       await assertFree(tx, host, row.application.candidateId, startsAt, endsAt, id);
       // Conditional on the status so a concurrent cancel isn't overwritten.
       const res = await tx.interview.updateMany({
         where: { id, status: "Scheduled" },
-        data: { startsAt, endsAt, duration: input.duration, provider: input.platform, meetingLink: input.meetingLink.trim(), meetingSource: "manual", rescheduledFrom: previous },
+        data: {
+          startsAt,
+          endsAt,
+          duration: input.duration,
+          provider: platform,
+          meetingLink: meeting.joinUrl,
+          meetingSource: secrets ? pid : "manual",
+          providerMeetingId: meeting.meetingId,
+          providerEventId: meeting.eventId,
+          meetingStatus: !secrets ? "none" : meeting.created ? "created" : "updated",
+          rescheduledFrom: previous,
+        },
       });
       if (res.count === 0) throw new ApiError(409, "The interview changed in the meantime — reload and try again.");
-      const note = `${row.round} rescheduled from ${previous} to ${input.date} ${input.time} with ${host.name}`;
+      const note = `${row.round} rescheduled from ${previous} to ${input.date} ${input.time} with ${host.name}${platform !== row.provider ? ` (now on ${platform})` : ""}`;
       await tx.stageEvent.create({ data: { applicationId: row.applicationId, stage: (await tx.application.findUniqueOrThrow({ where: { id: row.applicationId }, select: { stage: true } })).stage, note, actor: user.name } });
       await audit(tx, user, "Rescheduled interview", `${row.application.candidate.name} · ${note}`, { candidateId: row.application.candidateId, applicationId: row.applicationId, ip });
     });
   } catch (e) {
+    // Undo the provider change so it matches what's saved.
+    if (meeting.created) await cancelMeeting(pid, meeting);
+    else if (secrets && existing) await updateMeeting(pid, secrets, existing.ids, spec(row.startsAt, row.endsAt)).catch((err) => log.warn("meeting revert failed", { interviewId: id, err: err instanceof Error ? err.message : String(err) }));
     if (isOverlapViolation(e)) throw overlapError(host.name);
     throw e;
+  }
+  // Moved to a different provider or to a manual link: the old provider meeting is no longer used.
+  if (existing && (meeting.created || !secrets)) {
+    const r = await cancelMeeting(existing.pid, existing.ids);
+    if (!r.ok) log.warn("old provider meeting not removed", { interviewId: id, provider: existing.pid, err: r.error });
   }
   const updated = await prisma.interview.findUniqueOrThrow({ where: { id }, include: ivInclude });
   const emails = await notifyParties(user, updated, "rescheduled", { previous: `${fmtDate(row.startsAt)} · ${fmtTime(row.startsAt, row.endsAt)}`, ip });
@@ -452,9 +589,18 @@ export async function cancelInterview(user: SessionUser, id: string, input: z.in
     await tx.stageEvent.create({ data: { applicationId: row.applicationId, stage: app.stage, note, actor: user.name } });
     await audit(tx, user, "Cancelled interview", `${row.application.candidate.name} · ${note}`, { candidateId: row.application.candidateId, applicationId: row.applicationId, ip });
   });
+  // The slot is already released; now remove the meeting at the provider. A failure there doesn't undo the cancellation.
+  const existing = meetingOf(row);
+  let meeting: { cancelled: boolean; error?: string } = { cancelled: !existing };
+  if (existing) {
+    const r = await cancelMeeting(existing.pid, existing.ids);
+    meeting = r.ok ? { cancelled: true } : { cancelled: false, error: r.error };
+    await prisma.interview.update({ where: { id }, data: { meetingStatus: r.ok ? "cancelled" : "cancel_failed" } });
+    if (!r.ok) await audit(prisma, user, "Provider meeting not cancelled", `${row.application.candidate.name} · ${PROVIDER_LABEL[existing.pid]}: ${r.error}`.slice(0, 500), { candidateId: row.application.candidateId, applicationId: row.applicationId, ip });
+  }
   const updated = await prisma.interview.findUniqueOrThrow({ where: { id }, include: ivInclude });
   const emails = await notifyParties(user, updated, "cancelled", { reason: input.reason, ip });
-  return { interview: toInterview(updated), emails };
+  return { interview: toInterview(updated), emails, meeting };
 }
 
 /* --------------------------------- emails --------------------------------- */

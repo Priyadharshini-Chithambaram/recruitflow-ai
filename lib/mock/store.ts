@@ -8,7 +8,7 @@
 // SWAP POINT: replace the action bodies with real API calls when a backend exists.
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { api, errorMessage } from "@/lib/api-client";
+import { ApiClientError, api, errorMessage } from "@/lib/api-client";
 import type { CandidateInputDTO, WorkflowSyncDTO } from "@/lib/validation/candidate";
 import type { Platform } from "@/lib/validation/interview";
 import {
@@ -770,27 +770,32 @@ export interface ScheduleInput {
   time: string;
   duration: number;
   platform: Platform;
-  meetingLink: string;
+  /** manual fallback link, sent only when the provider is not connected */
+  meetingLink?: string;
   recommendationScore?: number;
 }
 export type MailOutcome = { sent: true } | { sent: false; error: string };
-export type InterviewMutation = { ok: true; interview: Interview; emails: { candidate: MailOutcome; interviewer: MailOutcome } } | { ok: false; error: string };
+export type InterviewMutation =
+  | { ok: true; interview: Interview; emails: { candidate: MailOutcome; interviewer: MailOutcome }; meeting?: { cancelled: boolean; error?: string } }
+  /** code: 'provider_not_ready' (Case B) | 'meeting_failed' (Case C) | undefined */
+  | { ok: false; error: string; code?: string; provider?: string };
 
 /** Scheduling runs on the server (availability re-check, double-booking guard, emails); the store is refreshed after each change. */
 async function interviewCall(url: string, body: unknown): Promise<InterviewMutation> {
   try {
-    const r = await api<{ interview: Interview; emails: { candidate: MailOutcome; interviewer: MailOutcome } }>(url, { body });
+    const r = await api<{ interview: Interview; emails: { candidate: MailOutcome; interviewer: MailOutcome }; meeting?: { cancelled: boolean; error?: string } }>(url, { body });
     await refreshInterviews().catch(() => undefined);
     return { ok: true, ...r };
   } catch (e) {
     await refreshInterviews().catch(() => undefined);
-    return { ok: false, error: errorMessage(e) };
+    const d = e instanceof ApiClientError ? (e.details as { code?: string; provider?: string } | undefined) : undefined;
+    return { ok: false, error: errorMessage(e), code: d?.code, provider: d?.provider };
   }
 }
 
 export const interviewActions = {
   schedule: (input: ScheduleInput) => interviewCall("/api/interviews", input),
-  reschedule: (id: string, input: { date: string; time: string; duration: number; platform: Platform; meetingLink: string }) => interviewCall(`/api/interviews/${id}/reschedule`, input),
+  reschedule: (id: string, input: { date: string; time: string; duration: number; platform?: Platform; meetingLink?: string }) => interviewCall(`/api/interviews/${id}/reschedule`, input),
   cancel: (id: string, reason: string) => interviewCall(`/api/interviews/${id}/cancel`, { reason }),
 };
 

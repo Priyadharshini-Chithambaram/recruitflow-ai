@@ -76,31 +76,32 @@ export const availabilityQuerySchema = z.object({
   excludeInterviewId: s(40).optional(),
 });
 
-const meeting = { platform: z.enum(PLATFORMS), meetingLink: s(2000) };
-const withLink = <T extends z.ZodTypeAny>(schema: T) =>
-  schema.superRefine((v: { platform: Platform; meetingLink: string }, ctx) => {
-    const err = meetingLinkError(v.platform, v.meetingLink);
-    if (err) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["meetingLink"], message: err });
-  });
+/** The meeting link is created by the selected provider's API on the server, never typed in. */
+export const scheduleSchema = z
+  .object({
+    applicationId: s(40).min(1),
+    kind,
+    /** required for technical interviews; HR interviews are hosted by the signed-in HR user */
+    interviewerId: s(40).optional(),
+    date: isoDate,
+    time: hhmm,
+    duration,
+    round: s(120).min(2, "Enter the round name"),
+    platform: z.enum(PLATFORMS),
+    /**
+     * Manual fallback: an externally created meeting URL. Used only when the selected provider is not
+     * connected; when it is, the link is always generated through the provider's API.
+     */
+    meetingLink: s(2000).optional(),
+    recommendationScore: z.number().int().min(0).max(100).optional(),
+  })
+  .strict();
 
-export const scheduleSchema = withLink(
-  z
-    .object({
-      applicationId: s(40).min(1),
-      kind,
-      /** required for technical interviews; HR interviews are hosted by the signed-in HR user */
-      interviewerId: s(40).optional(),
-      date: isoDate,
-      time: hhmm,
-      duration,
-      round: s(120).min(2, "Enter the round name"),
-      ...meeting,
-      recommendationScore: z.number().int().min(0).max(100).optional(),
-    })
-    .strict(),
-);
+/** `platform` defaults to the interview's current provider; a different one creates a new meeting there. */
+export const rescheduleSchema = z.object({ date: isoDate, time: hhmm, duration, platform: z.enum(PLATFORMS).optional(), meetingLink: s(2000).optional() }).strict();
 
-export const rescheduleSchema = withLink(z.object({ date: isoDate, time: hhmm, duration, ...meeting }).strict());
+/** How an interview's meeting link was produced. */
+export type LinkSource = "AUTO_GENERATED" | "MANUAL";
 
 export const cancelSchema = z.object({ reason: s(500).min(5, "Give a short reason (at least 5 characters)") }).strict();
 
