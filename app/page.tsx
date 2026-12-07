@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useState } from "react";
+import Image from "next/image";
 import { useSearchParams } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -56,20 +57,31 @@ function LoginInner() {
   };
 
   return (
-    <div className="grid min-h-screen lg:grid-cols-[1fr_1fr]">
+    <div className="grid min-h-screen lg:grid-cols-[1.05fr_1fr]">
       <div className="relative hidden overflow-hidden bg-hero p-12 text-white lg:flex lg:flex-col">
-        <div className="absolute inset-0 grid-bg [mask-image:radial-gradient(ellipse_at_center,black,transparent_75%)]" />
+        <Image
+          src="/login-hero.jpg"
+          alt="Recruitment team reviewing candidate profiles"
+          fill
+          priority
+          sizes="(min-width: 1024px) 52vw, 100vw"
+          className="object-cover object-center"
+        />
+        <div
+          className="absolute inset-0 bg-gradient-to-b from-[#2b0514]/70 via-[#2b0514]/20 to-[#1a040d]/90"
+          aria-hidden="true"
+        />
         <div className="relative flex items-center gap-2.5">
-          <div className="grid size-9 place-items-center rounded-lg bg-white/15 ring-1 ring-white/20">
+          <div className="grid size-9 place-items-center rounded-lg bg-primary/90 ring-1 ring-white/25 backdrop-blur-xs">
             <Sparkles className="size-4 text-white" />
           </div>
-          <span className="text-lg font-semibold tracking-tight">TalentFlow</span>
+          <span className="text-lg font-semibold tracking-tight text-white drop-shadow-xs">TalentFlow</span>
         </div>
         <div className="relative mt-auto max-w-md">
-          <h1 className="text-3xl font-semibold leading-tight tracking-tight">
+          <h1 className="text-3xl font-semibold leading-tight tracking-tight text-white">
             Recruitment &amp; Assessment Portal
           </h1>
-          <p className="mt-3 text-sm leading-relaxed text-white/75">
+          <p className="mt-3 text-sm leading-relaxed text-white/85">
             Manage job requisitions, screen resumes, administer technical assessments, and track candidate rankings in one place.
           </p>
         </div>
