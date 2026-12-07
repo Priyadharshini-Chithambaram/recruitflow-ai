@@ -13,7 +13,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { login } from "@/lib/auth";
-import { ThemeToggle } from "@/components/theme-toggle";
 
 const schema = z.object({
   email: z.string().trim().min(1, "Email is required").email("Enter a valid email"),
@@ -57,7 +56,10 @@ function LoginInner() {
   };
 
   return (
-    <div className="grid min-h-screen lg:grid-cols-[1.05fr_1fr]">
+    <div
+      className="grid min-h-screen bg-[#f8f9fb] text-[#111827] lg:grid-cols-[1.05fr_1fr] [--background:#f8f9fb] [--foreground:#111827] [--card:#ffffff] [--card-foreground:#111827] [--muted:#f3f4f6] [--muted-foreground:#6b7280] [--border:#e5e7eb] [--input:#d1d5db] [--primary:#7a1138] [--primary-foreground:#ffffff] [--ring:#7a1138] [--destructive:#dc2626]"
+      style={{ colorScheme: "light" }}
+    >
       <div className="relative hidden overflow-hidden bg-hero p-12 text-white lg:flex lg:flex-col">
         <Image
           src="/login-hero.jpg"
@@ -87,10 +89,7 @@ function LoginInner() {
         </div>
       </div>
 
-      <div className="relative flex items-center justify-center bg-background p-6 sm:p-12">
-        <div className="absolute right-4 top-4 sm:right-6 sm:top-6">
-          <ThemeToggle />
-        </div>
+      <div className="flex items-center justify-center bg-background p-6 sm:p-12">
         <div className="w-full max-w-sm">
           <div className="mb-8 flex items-center gap-2.5 lg:hidden">
             <div className="grid size-9 place-items-center rounded-lg bg-primary text-primary-foreground">
