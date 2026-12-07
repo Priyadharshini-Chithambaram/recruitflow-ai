@@ -17,24 +17,40 @@ import {
 } from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
 
-export function PageHeader({ title, description, actions }: { title: string; description?: string; actions?: ReactNode }) {
+export function Eyebrow({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <span className={cn("inline-flex items-center gap-1.5 rounded-md bg-accent px-2 py-0.5 text-[11px] font-medium text-accent-foreground", className)}>
+      {children}
+    </span>
+  );
+}
+
+export function PageHeader({ title, description, actions }: { title: string; description?: string; actions?: ReactNode; eyebrow?: string }) {
+  return (
+    <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
-        {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
+        <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">{title}</h1>
+        {description && <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{description}</p>}
       </div>
-      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+    </div>
+  );
+}
+
+export function FilterBar({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <div className={cn("mb-4 flex flex-col gap-2 sm:flex-row sm:items-center", className)}>
+      {children}
     </div>
   );
 }
 
 export function Panel({ title, action, children, className }: { title?: string; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
-    <section className={cn("rounded-xl border bg-card shadow-card", className)}>
+    <section className={cn("overflow-hidden rounded-xl border border-border bg-card shadow-card transition-shadow duration-200", className)}>
       {title && (
-        <div className="flex items-center justify-between border-b px-5 py-3.5">
-          <h2 className="text-sm font-semibold">{title}</h2>
+        <div className="flex items-center justify-between border-b border-border/80 px-5 py-3.5">
+          <h2 className="text-sm font-semibold text-foreground">{title}</h2>
           {action}
         </div>
       )}
@@ -52,14 +68,14 @@ const tones: Record<string, string> = {
   Archived: "bg-muted text-muted-foreground border-border",
   Closed: "bg-destructive/10 text-destructive border-destructive/25",
   Rejected: "bg-destructive/10 text-destructive border-destructive/25",
-  "On Hold": "bg-warning/15 text-foreground border-warning/40",
-  Pending: "bg-warning/15 text-foreground border-warning/40",
+  "On Hold": "bg-warning/10 text-warning border-warning/30",
+  Pending: "bg-warning/10 text-warning border-warning/30",
   New: "bg-info/10 text-info border-info/25",
 };
 
 export function StatusBadge({ value }: { value: string }) {
   return (
-    <span className={cn("inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium", tones[value] ?? "bg-accent text-accent-foreground border-primary/15")}>
+    <span className={cn("inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium", tones[value] ?? "bg-accent text-accent-foreground border-primary/15")}>
       <span className="size-1.5 rounded-full bg-current" />
       {value}
     </span>
@@ -69,10 +85,10 @@ export function StatusBadge({ value }: { value: string }) {
 export function MatchScore({ value }: { value: number }) {
   return (
     <div className="flex items-center gap-2">
-      <div className="h-1.5 w-16 overflow-hidden rounded-full bg-muted">
-        <div className="h-full rounded-full bg-ai" style={{ width: `${value}%` }} />
+      <div className="h-1.5 w-16 overflow-hidden rounded-full bg-secondary">
+        <div className="h-full rounded-full bg-primary transition-all duration-300" style={{ width: `${value}%` }} />
       </div>
-      <span className="font-mono text-xs tabular-nums text-muted-foreground">{value}%</span>
+      <span className="font-mono text-xs font-medium tabular-nums text-foreground">{value}%</span>
     </div>
   );
 }
@@ -119,12 +135,12 @@ export const opts = (all: string, values: string[]) => [{ value: "all", label: a
 
 export function StatCard({ label, value, hint, icon: Icon }: { label: string; value: ReactNode; hint?: string; icon?: LucideIcon }) {
   return (
-    <div className="group rounded-xl border bg-card p-4 shadow-card transition hover:border-primary/30">
-      <div className="flex items-center justify-between">
+    <div className="group rounded-xl border border-border bg-card p-4 shadow-card transition-all duration-200 hover:border-primary/25 hover:shadow-sm">
+      <div className="flex items-center justify-between gap-2">
         <p className="text-xs font-medium text-muted-foreground">{label}</p>
-        {Icon && <Icon className="size-4 text-muted-foreground transition group-hover:text-primary" />}
+        {Icon && <Icon className="size-4 shrink-0 text-muted-foreground/70 transition-colors duration-200 group-hover:text-primary" />}
       </div>
-      <p className="mt-3 font-mono text-2xl font-semibold tabular-nums">{value}</p>
+      <p className="mt-2.5 font-mono text-2xl font-semibold tracking-tight tabular-nums text-foreground">{value}</p>
       {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
     </div>
   );
@@ -132,7 +148,7 @@ export function StatCard({ label, value, hint, icon: Icon }: { label: string; va
 
 export function EmptyState({ text, action }: { text: string; action?: ReactNode }) {
   return (
-    <div className="rounded-xl border border-dashed bg-card py-12 text-center text-sm text-muted-foreground">
+    <div className="rounded-xl border border-dashed border-border bg-card px-6 py-12 text-center text-sm text-muted-foreground">
       <p>{text}</p>
       {action && <div className="mt-3 flex justify-center">{action}</div>}
     </div>
@@ -142,7 +158,7 @@ export function EmptyState({ text, action }: { text: string; action?: ReactNode 
 /** Small chip marking data or behaviour that is simulated in this phase. */
 export function SimBadge({ label = "Simulated" }: { label?: string }) {
   return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[10px] font-medium text-foreground">
+    <span className="inline-flex items-center gap-1 rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-[10px] font-medium text-foreground">
       <FlaskConical className="size-3" /> {label}
     </span>
   );
@@ -202,7 +218,7 @@ export function usePaged<T>(rows: T[], pageSize = 10) {
 export function Pager({ page, pages, setPage, total, pageSize }: { page: number; pages: number; setPage: (p: number) => void; total: number; pageSize: number }) {
   if (total <= pageSize) return null;
   return (
-    <div className="mt-3 flex items-center justify-between text-xs text-muted-foreground">
+    <div className="mt-4 flex items-center justify-between text-xs text-muted-foreground">
       <span>
         Showing {(page - 1) * pageSize + 1}–{Math.min(total, page * pageSize)} of {total}
       </span>
@@ -234,7 +250,7 @@ export function ScorePill({ value, threshold, suffix = "%" }: { value: number; t
 export function Field({ label, error, children, className }: { label: string; error?: string | undefined; children: ReactNode; className?: string }) {
   return (
     <label className={cn("block space-y-1.5", className)}>
-      <span className="text-sm font-medium">{label}</span>
+      <span className="text-sm font-medium text-foreground">{label}</span>
       {children}
       {error && <span className="block text-xs text-destructive">{error}</span>}
     </label>
@@ -244,7 +260,7 @@ export function Field({ label, error, children, className }: { label: string; er
 const toneExtra: Record<string, string> = {
   Accepted: "bg-success/10 text-success border-success/25",
   Sent: "bg-info/10 text-info border-info/25",
-  Negotiating: "bg-warning/15 text-foreground border-warning/40",
+  Negotiating: "bg-warning/10 text-warning border-warning/30",
   Declined: "bg-destructive/10 text-destructive border-destructive/25",
   "Strong Hire": "bg-success/10 text-success border-success/25",
   Hire: "bg-success/10 text-success border-success/25",
@@ -258,19 +274,19 @@ const toneExtra: Record<string, string> = {
   Cancelled: "bg-muted text-muted-foreground border-border",
   Expired: "bg-muted text-muted-foreground border-border",
   Scheduled: "bg-info/10 text-info border-info/25",
-  Started: "bg-warning/15 text-foreground border-warning/40",
+  Started: "bg-warning/10 text-warning border-warning/30",
   Revoked: "bg-destructive/10 text-destructive border-destructive/25",
   "Auto Submitted": "bg-success/10 text-success border-success/25",
   "Not Started": "bg-muted text-muted-foreground border-border",
   "Not eligible": "bg-muted text-muted-foreground border-border",
-  "Not invited": "bg-warning/15 text-foreground border-warning/40",
+  "Not invited": "bg-warning/10 text-warning border-warning/30",
   "Not screened": "bg-muted text-muted-foreground border-border",
   Sending: "bg-info/10 text-info border-info/25",
   Applied: "bg-info/10 text-info border-info/25",
   Offer: "bg-success/10 text-success border-success/25",
   "In Progress": "bg-accent text-accent-foreground border-primary/15",
-  Flagged: "bg-warning/15 text-foreground border-warning/40",
-  Medium: "bg-warning/15 text-foreground border-warning/40",
+  Flagged: "bg-warning/10 text-warning border-warning/30",
+  Medium: "bg-warning/10 text-warning border-warning/30",
   Hard: "bg-destructive/10 text-destructive border-destructive/25",
 };
 Object.assign(tones, toneExtra);
