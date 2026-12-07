@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { CalendarCheck, Clock, FileText, Star, Video } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { EmptyState, Initials, PageHeader, Panel, StatusBadge } from "@/components/ui-kit";
+import { EmptyState, Initials, PageHeader, Panel, StatCard, StatusBadge } from "@/components/ui-kit";
 import { useSession } from "@/components/session";
 import { sel, useDb } from "@/lib/mock/store";
 import { DEMO_TODAY, addDaysISO } from "@/lib/mock/logic";
@@ -26,16 +26,23 @@ export default function InterviewerDashboard() {
 
   return (
     <>
-      <PageHeader title={`Hi ${user.name.split(" ")[0]} 👋`} description="Your interview workspace. You only see interviews assigned to you." />
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <PageHeader
+        title={`Hi ${user.name.split(" ")[0]}`}
+        description="Your interview workspace. You only see interviews assigned to you."
+        actions={
+          <>
+            <Button variant="outline" asChild>
+              <Link href="/interviewer/availability">Availability</Link>
+            </Button>
+            <Button asChild>
+              <Link href="/interviewer/interviews">My interviews</Link>
+            </Button>
+          </>
+        }
+      />
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         {stats.map((s) => (
-          <div key={s.label} className="rounded-xl border bg-card p-4 shadow-card">
-            <div className="flex justify-between">
-              <p className="text-xs text-muted-foreground">{s.label}</p>
-              <s.icon className="size-4 text-muted-foreground" />
-            </div>
-            <p className="mt-3 font-mono text-2xl font-semibold">{s.value}</p>
-          </div>
+          <StatCard key={s.label} label={s.label} value={s.value} icon={s.icon} />
         ))}
       </div>
       <div className="mt-6 grid gap-6 lg:grid-cols-2">

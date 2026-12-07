@@ -33,17 +33,14 @@ export default function InterviewerProfilePage() {
   return (
     <>
       <PageHeader title="My profile" />
-      <div className="relative mb-6 overflow-hidden rounded-xl bg-hero p-6 text-navy-foreground">
-        <div className="absolute inset-0 grid-bg opacity-50" />
-        <div className="relative flex items-center gap-4">
-          <Initials name={p.name} className="size-16 bg-ai text-lg text-primary-foreground" />
-          <div>
-            <p className="text-xl font-semibold">{p.name}</p>
-            <p className="text-sm text-navy-foreground/70">
-              {p.title} · {p.department} · {p.experienceYears} yrs
-            </p>
-            <p className="font-mono text-xs text-navy-foreground/60">{p.email}</p>
-          </div>
+      <div className="mb-6 flex items-center gap-4 rounded-xl border border-border bg-card p-5 shadow-card">
+        <Initials name={p.name} className="size-14 bg-primary text-base text-primary-foreground" />
+        <div>
+          <p className="text-lg font-semibold text-foreground">{p.name}</p>
+          <p className="text-sm text-muted-foreground">
+            {p.title} · {p.department} · {p.experienceYears} yrs
+          </p>
+          <p className="font-mono text-xs text-muted-foreground">{p.email}</p>
         </div>
       </div>
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">

@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
+import { ThemeToggle } from "@/components/theme-toggle";
 
 type Overview = {
   status: "Pending" | "Sent" | "Started" | "Completed";
@@ -56,6 +57,9 @@ function Shell({ children, wide }: { children: React.ReactNode; wide?: boolean }
           </div>
           <span className="font-semibold">TalentFlow</span>
           <span className="text-sm text-muted-foreground">· Candidate assessment</span>
+          <div className="ml-auto">
+            <ThemeToggle />
+          </div>
         </div>
       </header>
       <main className={cn("mx-auto px-4 py-8", wide ? "max-w-6xl" : "max-w-2xl")}>{children}</main>
