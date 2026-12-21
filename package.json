@@ -13,7 +13,6 @@
     "db:generate": "prisma generate",
     "test": "vitest run",
     "postinstall": "prisma generate",
-    "test:e2e": "playwright test",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "storage:cleanup": "tsx --conditions=react-server --env-file=.env scripts/cleanup-resumes.ts"
   },
@@ -80,7 +79,6 @@
     "zod": "^3.24.2"
   },
   "devDependencies": {
-    "@playwright/test": "1.51.1",
     "@types/bcryptjs": "2.4.6",
     "@types/node": "^22.13.4",
     "@types/nodemailer": "6.4.17",

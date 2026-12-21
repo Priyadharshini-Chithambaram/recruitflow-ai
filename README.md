@@ -70,9 +70,6 @@ pnpm test                                   # unit tests (no DB)
 set -a; . ./.env.e2e.local; set +a           # bash: load the test env into this shell
 pnpm db:migrate && pnpm exec tsx prisma/seed.ts   # create + seed the e2e schema (prints the schema it wipes)
 pnpm test:integration                       # services against PostgreSQL (refuses unless schema=e2e)
-# E2E: separate build folder so it doesn't clash with `next dev`; server started from the test env shell
-NEXT_DIST_DIR=.next-e2e pnpm build && NEXT_DIST_DIR=.next-e2e pnpm start -p 3132
-E2E_BASE_URL=http://localhost:3132 pnpm test:e2e
 ```
 
 Never point tests at production. Check which schema the seed reports before it runs.

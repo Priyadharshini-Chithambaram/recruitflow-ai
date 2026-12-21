@@ -7,9 +7,7 @@
 # testing
 /coverage
 /test-results/
-/playwright-report/
 /blob-report/
-/playwright/.cache/
 
 # next.js (NEXT_DIST_DIR builds such as .next-e2e live beside .next)
 /.next/
