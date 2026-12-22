@@ -15,6 +15,7 @@ import { DEFAULT_TZ, utcToZoned } from "../time";
 import { generateChallenges, generateQuestions, type GeneratedChallenge, type GeneratedQuestion, type ObjectiveCategory } from "./assessment-generate";
 import { countsError, normalizeCounts, type CategoryCounts } from "@/lib/departments";
 import { toJob } from "./jobs";
+import { openaiConfigured } from "../ai/openai";
 
 type Tx = Prisma.TransactionClient;
 type AsmWithLinks = AssessmentRow & { questions: { questionId: string; position: number }[]; challenges: { challengeId: string; position: number }[] };
@@ -267,6 +268,17 @@ async function plan(user: SessionUser, job: JobRow, input: { categories: Assessm
     const bank = await planFromBank(job, objective, new Set());
     bankIds = bank.ids;
     notes.push(...bank.notes);
+    // The bank has no coding challenges, so write new ones with AI when available (else reuse earlier ones below).
+    if (wantedCoding && openaiConfigured()) {
+      const reusable = await reuseCoding(wantedCoding);
+      if (reusable.length < wantedCoding) {
+        const ch = await generateChallenges(job, wantedCoding - reusable.length).catch((e) => {
+          notes.push(`New coding challenges couldn't be generated (${e instanceof ApiError ? e.message : "AI error"}).`);
+          return null;
+        });
+        newChallenges = ch?.challenges ?? [];
+      }
+    }
   }
   const challengeIds = await reuseCoding(wantedCoding - newChallenges.length);
   if (challengeIds.length) notes.push(`Reused ${challengeIds.length} coding challenge(s) generated earlier for this job.`);
