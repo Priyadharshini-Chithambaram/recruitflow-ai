@@ -100,7 +100,7 @@ export async function resumeDownload(user: SessionUser, candidateId: string, ip?
 async function storedResume(user: SessionUser, candidateId: string) {
   const isHr = user.role !== "interviewer";
   const c = await prisma.candidate.findFirst({
-    where: { id: candidateId, ...(isHr ? {} : interviewerScope(user.interviewerId ?? "__none__")) },
+    where: { id: candidateId, ...(isHr ? {} : interviewerScope(user.interviewerId ?? "__none__", user.id)) },
     select: { id: true, name: true, resumeFileKey: true, resume: true },
   });
   if (!c) throw new ApiError(404, "Candidate not found");
@@ -113,7 +113,7 @@ async function storedResume(user: SessionUser, candidateId: string) {
 export async function candidatePhoto(user: SessionUser, candidateId: string) {
   const isHr = user.role !== "interviewer";
   const c = await prisma.candidate.findFirst({
-    where: { id: candidateId, ...(isHr ? {} : interviewerScope(user.interviewerId ?? "__none__")) },
+    where: { id: candidateId, ...(isHr ? {} : interviewerScope(user.interviewerId ?? "__none__", user.id)) },
     select: { photoKey: true },
   });
   if (!c) throw new ApiError(404, "Candidate not found");

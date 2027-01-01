@@ -70,6 +70,8 @@ const tones: Record<string, string> = {
   Rejected: "bg-destructive/10 text-destructive border-destructive/25",
   "On Hold": "bg-warning/10 text-warning border-warning/30",
   Pending: "bg-warning/10 text-warning border-warning/30",
+  "Feedback Pending": "bg-warning/10 text-warning border-warning/30",
+  "Awaiting Feedback": "bg-warning/10 text-warning border-warning/30",
   New: "bg-info/10 text-info border-info/25",
 };
 
@@ -247,12 +249,12 @@ export function ScorePill({ value, threshold, suffix = "%" }: { value: number; t
   );
 }
 
-export function Field({ label, error, children, className }: { label: string; error?: string | undefined; children: ReactNode; className?: string }) {
+export function Field({ label, error, hint, children, className }: { label: string; error?: string | undefined; hint?: string; children: ReactNode; className?: string }) {
   return (
     <label className={cn("block space-y-1.5", className)}>
       <span className="text-sm font-medium text-foreground">{label}</span>
       {children}
-      {error && <span className="block text-xs text-destructive">{error}</span>}
+      {error ? <span className="block text-xs text-destructive">{error}</span> : hint && <span className="block text-xs text-muted-foreground">{hint}</span>}
     </label>
   );
 }

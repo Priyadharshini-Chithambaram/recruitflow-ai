@@ -1,21 +1,13 @@
 "use client";
 
-import { DEFAULT_DEPARTMENT, DEPARTMENT_NAMES } from "@/lib/departments";
+import { DEPARTMENT_NAMES } from "@/lib/departments";
+import { InterviewerFormDialog } from "@/components/interviewer-form-dialog";
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { AlertCircle, ExternalLink, Loader2, Mail, Pencil, Phone, Plus, Search, Send, Sparkles, Trash2, X } from "lucide-react";
+import { AlertCircle, ExternalLink, Loader2, Mail, Pencil, Phone, Plus, Search, Send, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -26,84 +18,14 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { EmptyState, Field, FilterSelect, Initials, opts, PageHeader, Panel, StatusBadge } from "@/components/ui-kit";
+import { EmptyState, FilterSelect, Initials, opts, PageHeader, Panel, StatusBadge } from "@/components/ui-kit";
 import { interviewerActions, useDb } from "@/lib/mock/store";
 import type { Interviewer } from "@/lib/mock/types";
 import { rankInterviewers, todayIn, weekStartOf, addDays } from "@/lib/scheduling";
 
 const defaultDepartments = DEPARTMENT_NAMES;
 
-const availableSkillCatalog = [
-  "React",
-  "TypeScript",
-  "Node.js",
-  "Next.js",
-  "JavaScript",
-  "Python",
-  "Django",
-  "FastAPI",
-  "Java",
-  "Spring Boot",
-  "Go",
-  "SQL",
-  "PostgreSQL",
-  "MongoDB",
-  "Redis",
-  "Kafka",
-  "AWS",
-  "GCP",
-  "Docker",
-  "Kubernetes",
-  "GraphQL",
-  "REST APIs",
-  "System Design",
-  "Microservices",
-  "Testing",
-  "Jest",
-  "Cypress",
-  "Tailwind CSS",
-  "Redux",
-  "Figma",
-  "Design Systems",
-  "UI/UX",
-  "Prototyping",
-  "User Research",
-  "Product Roadmap",
-  "Agile / Scrum",
-  "Talent Sourcing",
-  "ATS Management",
-  "HR Operations",
-  "Behavioral Interviewing",
-];
-
-interface InterviewerFormData {
-  name: string;
-  email: string;
-  phone: string;
-  title: string;
-  department: string;
-  experienceYears: number;
-  maxPerWeek: number;
-  skills: string[];
-  domains: string;
-  bio: string;
-}
-
-const emptyForm: InterviewerFormData = {
-  name: "",
-  email: "",
-  phone: "",
-  title: "Senior Engineer",
-  department: DEFAULT_DEPARTMENT,
-  experienceYears: 6,
-  maxPerWeek: 5,
-  skills: ["React", "TypeScript", "Node.js"],
-  domains: DEFAULT_DEPARTMENT,
-  bio: "",
-};
-
 const STATUS_FILTERS = ["Pending activation", "Active", "Inactive"];
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function InterviewersPage() {
   const db = useDb();
@@ -112,15 +34,11 @@ export default function InterviewersPage() {
   const [search, setSearch] = useState("");
   const [deptFilter, setDeptFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   // Create / Edit modal state
   const [modalOpen, setModalOpen] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [formData, setFormData] = useState<InterviewerFormData>(emptyForm);
-  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
-  const [customSkillInput, setCustomSkillInput] = useState("");
+  const [editing, setEditing] = useState<Interviewer | null>(null);
 
   // Delete dialog state
   const [deletingInterviewer, setDeletingInterviewer] = useState<Interviewer | null>(null);
@@ -161,112 +79,13 @@ export default function InterviewersPage() {
   });
 
   const openCreateModal = () => {
-    setEditingId(null);
-    setFormData(emptyForm);
-    setFormErrors({});
-    setCustomSkillInput("");
+    setEditing(null);
     setModalOpen(true);
   };
 
   const openEditModal = (iv: Interviewer) => {
-    setEditingId(iv.id);
-    setFormData({
-      name: iv.name,
-      email: iv.email,
-      phone: iv.phone ?? "",
-      title: iv.title,
-      department: iv.department,
-      experienceYears: iv.experienceYears,
-      maxPerWeek: iv.maxPerWeek,
-      skills: [...iv.skills],
-      domains: iv.domains.join(", "),
-      bio: iv.bio,
-    });
-    setFormErrors({});
-    setCustomSkillInput("");
+    setEditing(iv);
     setModalOpen(true);
-  };
-
-  const handleAddSkill = (skill: string) => {
-    const trimmed = skill.trim();
-    if (!trimmed) return;
-    if (!formData.skills.some((s) => s.toLowerCase() === trimmed.toLowerCase())) {
-      setFormData((prev) => ({
-        ...prev,
-        skills: [...prev.skills, trimmed],
-      }));
-      if (formErrors.skills) {
-        setFormErrors((prev) => {
-          const next = { ...prev };
-          delete next.skills;
-          return next;
-        });
-      }
-    }
-    setCustomSkillInput("");
-  };
-
-  const handleRemoveSkill = (skillToRemove: string) => {
-    setFormData((prev) => ({
-      ...prev,
-      skills: prev.skills.filter((s) => s !== skillToRemove),
-    }));
-  };
-
-  const validateForm = () => {
-    const errors: Record<string, string> = {};
-    if (!formData.name.trim()) errors.name = "Interviewer full name is required";
-    if (!EMAIL_RE.test(formData.email.trim())) {
-      errors.email = "Valid email address is required";
-    }
-    if (!formData.title.trim()) errors.title = "Job title is required";
-    if (formData.phone.trim() && !/^\+?[0-9 ()-]{7,20}$/.test(formData.phone.trim())) errors.phone = "Use digits, spaces, dashes or a leading +";
-    if (!Number.isInteger(formData.experienceYears) || formData.experienceYears < 0 || formData.experienceYears > 50) errors.experienceYears = "Experience must be a whole number between 0 and 50";
-    if (!Number.isInteger(formData.maxPerWeek) || formData.maxPerWeek < 1 || formData.maxPerWeek > 40) errors.maxPerWeek = "Between 1 and 40 interviews per week";
-    if (formData.skills.length === 0) errors.skills = "At least one skill is required";
-    if (!formData.domains.trim()) errors.domains = "At least one domain is required";
-
-    setFormErrors(errors);
-    return Object.keys(errors).length === 0;
-  };
-
-  const handleSave = async () => {
-    if (!validateForm()) {
-      toast.error("Please fill in all required fields");
-      return;
-    }
-
-    const payload = {
-      name: formData.name.trim(),
-      email: formData.email.trim().toLowerCase(),
-      phone: formData.phone.trim(),
-      title: formData.title.trim(),
-      department: formData.department,
-      experienceYears: Number(formData.experienceYears),
-      maxPerWeek: Number(formData.maxPerWeek),
-      skills: formData.skills,
-      domains: formData.domains
-        .split(",")
-        .map((d) => d.trim())
-        .filter(Boolean),
-      bio: formData.bio.trim(),
-    };
-
-    setSaving(true);
-    const res = editingId ? await interviewerActions.update(editingId, payload) : await interviewerActions.create(payload);
-    setSaving(false);
-    if (!res.ok) {
-      toast.error(res.error);
-      return;
-    }
-    const d = res.value.delivery;
-    if (!editingId) {
-      if (d?.sent) toast.success(`${payload.name} added. An activation link was emailed to ${payload.email} (valid for 72 hours).`);
-      else toast.warning(`${payload.name} added, but the activation email couldn't be sent${d && !d.sent ? `: ${d.error}` : ""}. Use "Resend invite" once email is working.`);
-    } else if (d) {
-      (d.sent ? toast.success : toast.warning)(d.sent ? `Saved. A new activation link was sent to ${payload.email}; the old link no longer works.` : `Saved, but the new activation email couldn't be sent: ${d.error}`);
-    } else toast.success(`Interviewer "${payload.name}" updated`);
-    setModalOpen(false);
   };
 
   const handleDelete = async () => {
@@ -498,177 +317,7 @@ export default function InterviewersPage() {
       )}
 
       {/* Add / Edit Interviewer Dialog */}
-      <Dialog open={modalOpen} onOpenChange={setModalOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle>{editingId ? "Edit interviewer profile" : "Add new interviewer"}</DialogTitle>
-            <DialogDescription>
-              {editingId
-                ? "Update the interviewer's details. The email can only be changed until the account is activated."
-                : "The interviewer gets an email with a link to set a password (valid for 72 hours). They can't sign in until then."}
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Full name *" error={formErrors.name}>
-                <Input
-                  value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  placeholder="e.g. Priya Sharma"
-                />
-              </Field>
-              <Field label="Email address *" error={formErrors.email}>
-                <Input
-                  type="email"
-                  value={formData.email}
-                  disabled={!!editingId && db.interviewers.find((i) => i.id === editingId)?.accountStatus !== "Pending activation"}
-                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                  placeholder="name@company.com"
-                />
-              </Field>
-            </div>
-
-            <Field label="Phone" error={formErrors.phone}>
-              <Input type="tel" value={formData.phone} onChange={(e) => setFormData({ ...formData, phone: e.target.value })} placeholder="+91 98765 43210" maxLength={20} />
-            </Field>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Job title *" error={formErrors.title}>
-                <Input
-                  value={formData.title}
-                  onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                  placeholder="e.g. Senior Frontend Engineer"
-                />
-              </Field>
-              <Field label="Department">
-                <FilterSelect
-                  value={formData.department}
-                  onChange={(v) => setFormData({ ...formData, department: v })}
-                  options={defaultDepartments.map((d) => ({ value: d, label: d }))}
-                />
-              </Field>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Years of experience" error={formErrors.experienceYears}>
-                <Input
-                  type="number"
-                  min={0}
-                  max={50}
-                  value={formData.experienceYears}
-                  onChange={(e) => setFormData({ ...formData, experienceYears: Number(e.target.value) })}
-                />
-              </Field>
-              <Field label="Max interviews per week" error={formErrors.maxPerWeek}>
-                <Input
-                  type="number"
-                  min={1}
-                  max={40}
-                  value={formData.maxPerWeek}
-                  onChange={(e) => setFormData({ ...formData, maxPerWeek: Number(e.target.value) })}
-                />
-              </Field>
-            </div>
-
-            <Field label="Primary skills *" error={formErrors.skills}>
-              <div className="space-y-2">
-                {/* Selected Skills Chips */}
-                {formData.skills.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5 p-2 rounded-md border bg-muted/30 min-h-[38px]">
-                    {formData.skills.map((skill) => (
-                      <span
-                        key={skill}
-                        className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary border border-primary/20"
-                      >
-                        {skill}
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveSkill(skill)}
-                          className="hover:text-destructive focus:outline-hidden ml-0.5"
-                          aria-label={`Remove skill ${skill}`}
-                        >
-                          <X className="size-3" />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="rounded-md border border-dashed p-2 text-center text-xs text-muted-foreground">
-                    No skills added yet. Pick from the dropdown or add custom skills below.
-                  </div>
-                )}
-
-                {/* Skill Selection Controls */}
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <FilterSelect
-                    value=""
-                    onChange={(val) => {
-                      if (val) handleAddSkill(val);
-                    }}
-                    placeholder="Select skill from catalog..."
-                    options={availableSkillCatalog
-                      .filter((s) => !formData.skills.includes(s))
-                      .map((s) => ({ value: s, label: s }))}
-                    className="w-full"
-                  />
-                  <div className="flex gap-1.5">
-                    <Input
-                      value={customSkillInput}
-                      onChange={(e) => setCustomSkillInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          handleAddSkill(customSkillInput);
-                        }
-                      }}
-                      placeholder="Add custom skill..."
-                      className="text-xs"
-                    />
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => handleAddSkill(customSkillInput)}
-                      disabled={!customSkillInput.trim()}
-                      className="shrink-0 text-xs"
-                    >
-                      Add
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            </Field>
-
-            <Field label="Domains (comma-separated) *" error={formErrors.domains}>
-              <Input
-                value={formData.domains}
-                onChange={(e) => setFormData({ ...formData, domains: e.target.value })}
-                placeholder="Engineering, Frontend, Web Vitals"
-              />
-            </Field>
-
-            <Field label="Bio & Interview focus">
-              <Textarea
-                rows={3}
-                value={formData.bio}
-                onChange={(e) => setFormData({ ...formData, bio: e.target.value })}
-                placeholder="Short background summary and interview specialisation..."
-              />
-            </Field>
-          </div>
-
-          <DialogFooter className="border-t pt-3">
-            <Button variant="outline" onClick={() => setModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button onClick={handleSave} disabled={saving}>
-              {saving && <Loader2 className="size-4 animate-spin" />}
-              {editingId ? "Save changes" : "Add and send invite"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <InterviewerFormDialog open={modalOpen} onOpenChange={setModalOpen} editing={editing} />
 
       {/* Delete Confirmation Alert Dialog */}
       <AlertDialog open={!!deletingInterviewer} onOpenChange={(o) => !o && setDeletingInterviewer(null)}>

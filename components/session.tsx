@@ -14,3 +14,9 @@ export function useSession(): User {
 
 /** Interviewer id of the signed-in user ("" for HR). */
 export const useInterviewerId = () => useSession().interviewerId ?? "";
+
+/** Signed-in user as the HR-round rules see it (lib/hr-round.ts): admins keep their admin role. */
+export const useViewer = () => {
+  const u = useSession();
+  return { id: u.id, role: u.isAdmin ? "admin" : u.role, name: u.name };
+};

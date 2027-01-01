@@ -5,6 +5,7 @@
 // scheduled interviews (cancelled ones are ignored). The database enforces the overlap rule as well
 // (exclusion constraints), so these checks are for suggestions and clear errors, not the last line.
 import { hasSkill } from "@/lib/mock/logic";
+import { departmentDomains, termKey } from "@/lib/departments";
 import { DEFAULT_TZ, utcToZoned, zonedToUtc } from "@/lib/server/time";
 
 export const SCHEDULING_TZ = DEFAULT_TZ;
@@ -104,7 +105,7 @@ export type RankedInterviewer = {
  * Suitability score (0–100), deterministic:
  *   45  required-skill coverage   matched job skills / job skills
  *   10  candidate-skill overlap   candidate skills the interviewer also has / candidate skills
- *   15  domain                    job department is one of the interviewer's domains
+ *   15  domain                    one of the interviewer's domains is the job department or a domain mapped to it
  *   15  seniority                 5 + 10 × min(1, (interviewer years − candidate years) / 5)
  *   15  load                      15 × (1 − interviews that week / weekly cap)
  * Eligibility (hard rules): account active, at least one matching skill, at least as many years of
@@ -113,10 +114,13 @@ export type RankedInterviewer = {
 export function rankInterviewers(ctx: RankingContext, list: RankableInterviewer[], weeklyLoad: (interviewerId: string) => number): RankedInterviewer[] {
   const required = ctx.jobSkills.length ? ctx.jobSkills : ctx.candidateSkills;
   const dept = ctx.department.trim().toLowerCase();
+  // the department itself, or any domain the catalogue maps to it (e.g. "API Development" for Software Engineering)
+  const dd = departmentDomains(ctx.department);
+  const deptDomains = new Set([dept, ...[...dd.suggested, ...dd.related].map(termKey)]);
   const ranked = list.map((iv): RankedInterviewer => {
     const matchedSkills = required.filter((s) => hasSkill(iv.skills, s));
     const candMatched = ctx.candidateSkills.filter((s) => hasSkill(iv.skills, s));
-    const domainMatch = !!dept && iv.domains.some((d) => d.trim().toLowerCase() === dept);
+    const domainMatch = !!dept && iv.domains.some((d) => deptDomains.has(termKey(d)));
     const load = weeklyLoad(iv.id);
     const cap = Math.max(1, iv.maxPerWeek);
     const gap = iv.experienceYears - ctx.candidateExperience;
@@ -235,5 +239,21 @@ export function searchSlot(opts: { hosts: SearchHost[]; candidateBusy: Booking[]
 export function freeTimesOn(host: SearchHost, candidateBusy: Booking[], date: string, durationMin: number, now = new Date()) {
   const out: string[] = [];
   for (let t = WORK_START_MIN; t + durationMin <= WORK_END_MIN; t += SLOT_STEP_MIN) if (checkHostSlot(host, candidateBusy, date, fromMin(t), durationMin, now).ok) out.push(fromMin(t));
+  return out;
+}
+
+export type SlotCell = { time: string; free: boolean; reason?: Extract<SlotCheck, { ok: false }>["reason"]; message?: string };
+
+/**
+ * Every working-hour start time on `date` for `host`, with whether it can be booked and why not
+ * (past, outside hours, host busy, candidate busy, …). Used for manual slot selection: no suggestion,
+ * no ranking — only the same availability rules the booking itself enforces.
+ */
+export function slotGrid(host: SearchHost, candidateBusy: Booking[], date: string, durationMin: number, now = new Date()): SlotCell[] {
+  const out: SlotCell[] = [];
+  for (let t = WORK_START_MIN; t + durationMin <= WORK_END_MIN; t += SLOT_STEP_MIN) {
+    const c = checkHostSlot(host, candidateBusy, date, fromMin(t), durationMin, now);
+    out.push(c.ok ? { time: fromMin(t), free: true } : { time: fromMin(t), free: false, reason: c.reason, message: c.message });
+  }
   return out;
 }

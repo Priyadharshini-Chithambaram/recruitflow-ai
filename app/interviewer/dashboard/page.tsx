@@ -6,13 +6,14 @@ import { Button } from "@/components/ui/button";
 import { EmptyState, Initials, PageHeader, Panel, StatCard, StatusBadge } from "@/components/ui-kit";
 import { useSession } from "@/components/session";
 import { sel, useDb } from "@/lib/mock/store";
+import { conducts } from "@/lib/hr-round";
 import { DEMO_TODAY, addDaysISO } from "@/lib/mock/logic";
 
 export default function InterviewerDashboard() {
   const db = useDb();
   const user = useSession();
   const me = user.interviewerId ?? "";
-  const mine = db.interviews.filter((i) => i.interviewerId === me).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const mine = db.interviews.filter((i) => conducts(i, user)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   const upcoming = mine.filter((i) => i.status === "Scheduled" && i.date >= DEMO_TODAY);
   const pending = mine.filter((i) => i.status === "Scheduled" && i.date <= DEMO_TODAY);
   const fbs = db.feedbacks.filter((f) => f.interviewerId === me);

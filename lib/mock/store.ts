@@ -10,7 +10,7 @@ import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api-client";
 import type { CandidateInputDTO, WorkflowSyncDTO } from "@/lib/validation/candidate";
-import type { CancelDTO, FeedbackDTO, RescheduleDTO, ScheduleDTO } from "@/lib/validation/interview";
+import type { CancelDTO, DecisionDTO, FeedbackDTO, HrFeedbackDTO, RescheduleDTO, ScheduleDTO } from "@/lib/validation/interview";
 import type { InterviewerCreateDTO, InterviewerUpdateDTO } from "@/lib/validation/interviewer";
 import {
   ASSESSMENT_PASS,
@@ -581,43 +581,6 @@ export const applicationActions = {
       log(d, HR_NAME, "Put on hold", cName(d, app.candidateId), { candidateId: app.candidateId, applicationId });
     });
   },
-  async submitHrEvaluation(applicationId: string, ev: Omit<HrEvaluation, "submittedAt" | "by">): Promise<ActionResult> {
-    // The HR interview itself is server-owned: close it first so the evaluation never points at an open interview.
-    if (ev.interviewId) {
-      const iv = getState().interviews.find((i) => i.id === ev.interviewId);
-      if (iv?.status === "Scheduled") {
-        const r = await interviewActions.completeHr(ev.interviewId);
-        if (!r.ok) return r;
-      }
-    }
-    commit((d) => {
-      const app = d.applications.find((a) => a.id === applicationId);
-      if (!app) return;
-      app.hrEvaluation = { ...ev, submittedAt: nowStamp(), by: HR_NAME };
-      app.history.push({ at: nowStamp(), stage: app.stage, note: "HR interview evaluation recorded", actor: HR_NAME });
-      log(d, HR_NAME, "Submitted HR interview", cName(d, app.candidateId), { candidateId: app.candidateId, applicationId });
-    });
-    return { ok: true, value: undefined };
-  },
-  finalDecision(applicationId: string, outcome: "Selected" | "Rejected", notes: string) {
-    commit((d) => {
-      const app = d.applications.find((a) => a.id === applicationId);
-      if (!app) return;
-      app.decision = { outcome, notes, at: nowStamp(), by: HR_NAME };
-      if (outcome === "Selected") {
-        setStage(d, app, "Offer", `Final decision: Selected${notes ? ` — ${notes}` : ""}`);
-      } else {
-        app.rejectionReason = notes || "Final decision: Rejected";
-        setStage(d, app, "Rejected", `Final decision: Rejected${notes ? ` — ${notes}` : ""}`);
-      }
-      const name = cName(d, app.candidateId);
-      notify(d, { audience: "hr", kind: "decision", title: `Final decision: ${outcome}`, body: `${name} · ${jTitle(d, app.jobId)}`, type: outcome === "Selected" ? "success" : "error", link: `/hr/candidates/${app.candidateId}` });
-      d.interviews
-        .filter((i) => i.applicationId === applicationId && i.kind === "Technical")
-        .forEach((i) => notify(d, { audience: i.interviewerId, kind: "decision", title: `Final decision: ${outcome}`, body: `${name}, whom you interviewed, was ${outcome.toLowerCase()}.`, type: outcome === "Selected" ? "success" : "info" }));
-      log(d, HR_NAME, `Final decision: ${outcome}`, `${name} · ${jTitle(d, app.jobId)}`, { candidateId: app.candidateId, applicationId });
-    });
-  },
 };
 
 /* ------------------------------------------------------------------ */
@@ -760,15 +723,21 @@ export const assessmentActions = {
 /* ------------------------------------------------------------------ */
 /* Interviews & feedback (PostgreSQL: /api/interviews)                  */
 /* ------------------------------------------------------------------ */
+/** `skipped`: deliberately not sent (you made the change yourself, or nothing changed for that person). */
 export type MailOutcome = { sent: true } | { sent: false; error: string };
-export type InterviewEmails = { candidate: MailOutcome; interviewer: MailOutcome; previousInterviewer?: MailOutcome };
+export type PartyMail = MailOutcome | { sent: false; skipped: string };
+export type InterviewEmails = { candidate: PartyMail; interviewer: PartyMail; previousInterviewer?: PartyMail };
 type InterviewMutation = { interview: Interview; emails: InterviewEmails; warning?: string };
 
+const joinWords = (xs: string[]) => (xs.length <= 1 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 /** Human summary of the confirmation emails, for toasts. */
-export function emailSummary(e: InterviewEmails | undefined): { ok: boolean; text: string } {
+export function emailSummary(e: InterviewEmails | undefined, selfHosted = false): { ok: boolean; text: string } {
   if (!e) return { ok: true, text: "" };
-  const failed = [!e.candidate.sent && "candidate", !e.interviewer.sent && "interviewer", e.previousInterviewer && !e.previousInterviewer.sent && "previous interviewer"].filter(Boolean);
-  return failed.length ? { ok: false, text: `Saved, but the email to the ${failed.join(" and ")} couldn't be sent.` } : { ok: true, text: "Candidate and interviewer emailed." };
+  const parts: [string, PartyMail | undefined][] = [["candidate", e.candidate], [selfHosted ? "you (organizer copy)" : "interviewer", e.interviewer], ["previous interviewer", e.previousInterviewer]];
+  const failed = parts.filter(([, m]) => m && !m.sent && !("skipped" in m)).map(([n]) => n);
+  const sent = parts.filter(([, m]) => m?.sent).map(([n]) => n);
+  if (failed.length) return { ok: false, text: `Saved, but the email to the ${joinWords(failed)} couldn't be sent.` };
+  return { ok: true, text: sent.length ? `Emailed the ${joinWords(sent)}.`.replace("the you", "you") : "No emails were needed." };
 }
 
 async function afterInterviewChange() {
@@ -805,11 +774,34 @@ export const interviewActions = {
       return { ...fail(e), canForce: !!details?.canForce };
     }
   },
-  async completeHr(id: string): Promise<ActionResult> {
+};
+
+/** HR Round: feedback by the assigned HR interviewer, then the responsible HR's final decision. */
+export const hrRoundActions = {
+  async submitFeedback(interviewId: string, input: HrFeedbackDTO): Promise<ActionResult<{ notified: PartyMail }>> {
     try {
-      await api(`/api/interviews/${id}/complete`, { method: "POST" });
-      await refreshInterviews();
-      return { ok: true, value: undefined };
+      const out = await api<{ notified: PartyMail }>(`/api/interviews/${interviewId}/hr-feedback`, { body: input });
+      await afterInterviewChange();
+      return { ok: true, value: out };
+    } catch (e) {
+      return fail(e);
+    }
+  },
+  async decide(applicationId: string, input: DecisionDTO): Promise<ActionResult<Application>> {
+    try {
+      const app = await api<Application>(`/api/applications/${applicationId}/decision`, { body: input });
+      await refreshCandidates();
+      const d = getState();
+      const name = cName(d, app.candidateId);
+      // In-app notices (this module's notifications are still browser-local).
+      commit((x) => {
+        notify(x, { audience: "hr", kind: "decision", title: `Final decision: ${input.outcome}`, body: `${name} · ${jTitle(x, app.jobId)}`, type: input.outcome === "Selected" ? "success" : input.outcome === "Rejected" ? "error" : "warning", link: `/hr/candidates/${app.candidateId}` });
+        if (input.outcome !== "On Hold")
+          x.interviews
+            .filter((i) => i.applicationId === applicationId && i.kind === "Technical")
+            .forEach((i) => notify(x, { audience: i.interviewerId, kind: "decision", title: `Final decision: ${input.outcome}`, body: `${name}, whom you interviewed, was ${input.outcome.toLowerCase()}.`, type: input.outcome === "Selected" ? "success" : "info" }));
+      });
+      return { ok: true, value: app };
     } catch (e) {
       return fail(e);
     }

@@ -6,15 +6,19 @@ import { ArrowLeft, CalendarClock, ExternalLink, Loader2, Video, XCircle } from 
 import { Button } from "@/components/ui/button";
 import { CancelInterviewDialog, RescheduleDialog } from "@/components/schedule-dialog";
 import { EmptyState, Panel, StatusBadge } from "@/components/ui-kit";
+import { DecisionPanel, HrFeedbackForm } from "@/components/hr-interview";
+import { useViewer } from "@/components/session";
 import { api, errorMessage } from "@/lib/api-client";
-import type { Feedback, Interview } from "@/lib/mock/types";
+import { listStatusOf } from "@/lib/hr-round";
+import { useDb } from "@/lib/mock/store";
+import type { Application, Feedback, FinalDecision, HrEvaluation, Interview } from "@/lib/mock/types";
 import { SCHEDULING_TZ_LABEL } from "@/lib/scheduling";
 
 type Detail = {
   interview: Interview;
   candidate: { id: string; name: string; email?: string };
   job: { id: string; title: string };
-  application: { id: string; stage: string; status: string };
+  application: { id: string; stage: Application["stage"]; status: string; hrEvaluation?: HrEvaluation | null; decision?: FinalDecision | null };
   events: { at: string; action: string; actor: string; note: string; from: string | null; to: string | null }[];
   feedback: Feedback | null;
   emails: { to: string; subject: string; status: string; error: string | null; at: string; kind: string | null }[];
@@ -36,6 +40,8 @@ export default function HrInterviewDetailPage({ params }: { params: Promise<{ id
   const [error, setError] = useState<string | null>(null);
   const [resched, setResched] = useState<Interview | null>(null);
   const [cancel, setCancel] = useState<Interview | null>(null);
+  const viewer = useViewer();
+  const db = useDb();
   const load = useCallback(() => {
     api<Detail>(`/api/interviews/${id}`)
       .then((d) => (setData(d), setError(null)))
@@ -52,6 +58,15 @@ export default function HrInterviewDetailPage({ params }: { params: Promise<{ id
     );
   const iv = data.interview;
   const fb = data.feedback;
+  const hr = iv.kind === "HR";
+  const mine = hr && iv.hostUserId === viewer.id;
+  const responsible = hr && (viewer.role === "admin" || iv.responsibleUserId === viewer.id);
+  // HR interviews: the responsible HR, the assigned HR or an admin may change it (the server checks again)
+  const canManage = !hr || responsible || mine;
+  const started = !!iv.startsAt && Date.parse(iv.startsAt) <= Date.now();
+  const listStatus = listStatusOf(iv);
+  const storeApp = db.applications.find((a) => a.id === data.application.id);
+  const evaluation = data.application.hrEvaluation ?? undefined;
 
   return (
     <>
@@ -61,11 +76,11 @@ export default function HrInterviewDetailPage({ params }: { params: Promise<{ id
       <div className="mb-6 flex flex-col gap-4 rounded-xl border bg-card p-5 shadow-card sm:flex-row sm:items-center">
         <div className="flex-1">
           <h1 className="flex flex-wrap items-center gap-2 text-xl font-semibold tracking-tight">
-            {iv.round} <StatusBadge value={iv.status} />
-            {iv.status !== "Cancelled" && <StatusBadge value={iv.feedback} />}
+            {iv.round} <StatusBadge value={listStatus} />
+            <span className="rounded-full border px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{hr ? "HR" : "Technical"}</span>
           </h1>
           <p className="text-sm text-muted-foreground">
-            {data.candidate.name} · {data.job.title} · with {iv.interviewer}
+            {data.candidate.name} · {data.job.title} · with {mine ? "You" : iv.interviewer}
           </p>
           <p className="text-sm text-muted-foreground">
             {iv.date} at {iv.time} {SCHEDULING_TZ_LABEL} · {iv.duration} min · {iv.provider}
@@ -81,11 +96,13 @@ export default function HrInterviewDetailPage({ params }: { params: Promise<{ id
               </a>
             </Button>
           )}
-          {iv.status === "Scheduled" && (
+          {iv.status === "Scheduled" && canManage && !(hr && started) && (
+            <Button variant="outline" onClick={() => setResched(iv)}>
+              <CalendarClock className="size-4" /> {hr && responsible ? "Reschedule / Reassign" : "Reschedule"}
+            </Button>
+          )}
+          {iv.status === "Scheduled" && canManage && (
             <>
-              <Button variant="outline" onClick={() => setResched(iv)}>
-                <CalendarClock className="size-4" /> Reschedule
-              </Button>
               <Button variant="outline" className="text-destructive" onClick={() => setCancel(iv)}>
                 <XCircle className="size-4" /> Cancel
               </Button>
@@ -96,7 +113,18 @@ export default function HrInterviewDetailPage({ params }: { params: Promise<{ id
 
       <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
         <div className="space-y-6">
-          <Panel title="Feedback">
+          {hr && (
+            <Panel title="HR interview feedback">
+              {listStatus === "Feedback Pending" && !mine && <p className="mb-3 text-xs text-warning">Awaiting HR feedback from {iv.interviewer}.</p>}
+              <HrFeedbackForm interview={iv} application={{ stage: data.application.stage, hrEvaluation: evaluation }} onSubmitted={load} />
+            </Panel>
+          )}
+          {hr && evaluation && storeApp && (
+            <Panel title="Final hiring decision">
+              <DecisionPanel app={storeApp} hrInterview={iv} candidateName={data.candidate.name} />
+            </Panel>
+          )}
+          {!hr && <Panel title="Feedback">
             {fb ? (
               <div className="space-y-3 text-sm">
                 <div className="flex items-center gap-2">
@@ -125,7 +153,7 @@ export default function HrInterviewDetailPage({ params }: { params: Promise<{ id
             <p className="mt-3 text-xs text-muted-foreground">
               Application: {data.application.stage} · {data.application.status}
             </p>
-          </Panel>
+          </Panel>}
           <Panel title="History">
             <ol className="space-y-2 text-sm">
               {data.events.map((e, i) => (
@@ -142,6 +170,31 @@ export default function HrInterviewDetailPage({ params }: { params: Promise<{ id
           </Panel>
         </div>
         <div className="space-y-6">
+          <Panel title="Details">
+            <dl className="grid grid-cols-2 gap-3 text-sm">
+              {(
+                [
+                  ["Interviewer", mine ? `${iv.interviewer} (You)` : iv.interviewer],
+                  ["When", `${iv.date} ${iv.time} ${SCHEDULING_TZ_LABEL}`],
+                  ["Duration", `${iv.duration} min`],
+                  ["Status", listStatus],
+                  ["Scheduled by", iv.scheduledBy ?? "—"],
+                  ...(hr ? ([["Responsible HR", iv.responsibleUserId === viewer.id ? "You" : (iv.responsibleName ?? "—")]] as [string, string][]) : []),
+                ] as [string, string][]
+              ).map(([k, v]) => (
+                <div key={k}>
+                  <dt className="text-xs text-muted-foreground">{k}</dt>
+                  <dd>{v}</dd>
+                </div>
+              ))}
+              {iv.notes && (
+                <div className="col-span-2">
+                  <dt className="text-xs text-muted-foreground">Interview notes</dt>
+                  <dd className="whitespace-pre-line">{iv.notes}</dd>
+                </div>
+              )}
+            </dl>
+          </Panel>
           <Panel title="Meeting">
             <div className="space-y-1 text-sm">
               <p>{iv.provider}</p>

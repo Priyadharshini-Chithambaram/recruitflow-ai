@@ -28,6 +28,8 @@ export interface User {
   title: string;
   role: Role;
   interviewerId?: string;
+  /** admin accounts use the HR portal with extra rights (e.g. any final decision) */
+  isAdmin?: boolean;
 }
 
 export interface StageCfg {
@@ -158,6 +160,8 @@ export interface StageEvent {
 
 export interface HrEvaluation {
   interviewId?: string;
+  /** staff user who submitted it (older records only carry `by`) */
+  byUserId?: string;
   communication: number;
   experience: number;
   joiningAvailability: string;
@@ -170,10 +174,14 @@ export interface HrEvaluation {
 }
 
 export interface FinalDecision {
-  outcome: "Selected" | "Rejected";
+  /** On Hold keeps the candidate in the HR Round for a later decision */
+  outcome: "Selected" | "Rejected" | "On Hold";
   notes: string;
   at: string;
   by: string;
+  byUserId?: string;
+  /** earlier decisions on this application (e.g. On Hold before Selected), oldest first */
+  history?: { outcome: FinalDecision["outcome"]; notes: string; at: string; by: string }[];
 }
 
 export interface Application {
@@ -376,6 +384,13 @@ export interface Interview {
   meetingStatus?: "none" | "created" | "updated" | "cancelled" | "cancel_failed";
   /** HR interviews: the staff user hosting it (interviewerId is then `hr:<userId>`). */
   hostUserId?: string | null;
+  /** HR interviews: the HR user who owns the final decision (scheduler by default). */
+  responsibleUserId?: string | null;
+  responsibleName?: string;
+  /** who booked it */
+  scheduledBy?: string;
+  /** optional notes for the interviewer (internal) */
+  notes?: string;
 }
 
 export interface Feedback {

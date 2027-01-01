@@ -1,8 +1,9 @@
 import "server-only";
+import { departmentNamesFor, HR_DEPARTMENT } from "@/lib/departments";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import type { z } from "zod";
-import type { Feedback as FeedbackDTO, Interview as InterviewDTO } from "@/lib/mock/types";
+import type { Feedback as FeedbackDTO, FinalDecision, HrEvaluation, Interview as InterviewDTO } from "@/lib/mock/types";
 import {
   addDays,
   checkHostSlot,
@@ -13,6 +14,7 @@ import {
   SCHEDULING_TZ_LABEL,
   SEARCH_WORKING_DAYS,
   searchSlot,
+  slotGrid,
   slotInstant,
   slotRuleError,
   todayIn,
@@ -32,6 +34,7 @@ import {
   RECOMMENDATIONS,
   SCORECARD_CRITERIA,
   type AvailabilityQuery,
+  type HrAssignment,
   type CancelDTO,
   type FeedbackDTO as FeedbackInput,
   type interviewListQuerySchema,
@@ -58,9 +61,11 @@ const TZ = SCHEDULING_TZ;
 /* ------------------------------------------------------------------ */
 /* Mapping                                                              */
 /* ------------------------------------------------------------------ */
-const ivInclude = {
+export const ivInclude = {
   interviewer: { select: { id: true, name: true, email: true } },
-  hostUser: { select: { id: true, name: true, email: true } },
+  hostUser: { select: { id: true, name: true, email: true, role: true } },
+  responsibleUser: { select: { id: true, name: true, email: true } },
+  createdBy: { select: { id: true, name: true, email: true } },
   candidate: { select: { id: true, name: true, email: true } },
   application: { select: { id: true, stage: true, status: true, job: { select: { id: true, title: true } } } },
 } satisfies Prisma.InterviewInclude;
@@ -74,6 +79,30 @@ const isProvider = (s: string): s is ProviderId => s === "google" || s === "zoom
 const managedProvider = (r: { meetingSource: string; providerMeetingId: string | null; providerEventId: string | null }): ProviderId | null =>
   isProvider(r.meetingSource) && (r.providerMeetingId || r.providerEventId) ? r.meetingSource : null;
 const hostName = (r: IvRow) => r.interviewer?.name ?? r.hostUser?.name ?? "";
+
+/**
+ * The HR user who owns the hiring decision for an HR interview: the stored responsible user, or for rows
+ * created before that column existed the scheduler, then the host. Technical interviews have none.
+ */
+export function responsibleOf(r: { kind: string; responsibleUserId: string | null; createdById: string | null; hostUserId: string | null }): string | null {
+  if (r.kind !== "HR") return null;
+  return r.responsibleUserId ?? r.createdById ?? r.hostUserId ?? null;
+}
+const responsibleUserOf = (r: IvRow) => {
+  const id = responsibleOf(r);
+  return id ? ([r.responsibleUser, r.createdBy, r.hostUser].find((u) => u?.id === id) ?? null) : null;
+};
+
+/**
+ * HR interviews can be changed (rescheduled, cancelled) by the responsible HR, the assigned host or an
+ * admin; only the responsible HR or an admin can hand them to someone else. Technical interviews: any HR.
+ */
+function assertCanManage(user: SessionUser, r: IvRow, action: "change" | "reassign") {
+  if (r.kind !== "HR" || user.role === "admin") return;
+  const responsible = responsibleOf(r);
+  const ok = action === "reassign" ? user.id === responsible : user.id === responsible || user.id === r.hostUserId;
+  if (!ok) throw new ApiError(403, action === "reassign" ? "Only the HR responsible for this interview (or an admin) can reassign it." : "Only the HR responsible for this interview, its interviewer or an admin can change it.");
+}
 
 export function toInterviewDTO(r: IvRow): InterviewDTO {
   const z = utcToZoned(r.startsAt, r.timezone);
@@ -104,6 +133,10 @@ export function toInterviewDTO(r: IvRow): InterviewDTO {
     meetingSource: (managedProvider(r) ?? (r.meetingSource === "none" ? "none" : "manual")) as InterviewDTO["meetingSource"],
     meetingStatus: r.meetingStatus as InterviewDTO["meetingStatus"],
     hostUserId: r.hostUserId,
+    responsibleUserId: responsibleOf(r),
+    responsibleName: responsibleUserOf(r)?.name,
+    scheduledBy: r.createdBy?.name,
+    notes: r.notes || undefined,
   };
 }
 
@@ -127,7 +160,7 @@ export const toFeedbackDTO = (f: FbRow): FeedbackDTO => ({
   updatedAt: f.updatedAt ? stamp(f.updatedAt) : undefined,
 });
 
-const whenOf = (s: Date, e: Date, tz = TZ) => `${fmtDay(s, tz)} · ${utcToZoned(s, tz).time} – ${utcToZoned(e, tz).time} ${tz === TZ ? SCHEDULING_TZ_LABEL : tz}`;
+export const whenOf = (s: Date, e: Date, tz = TZ) => `${fmtDay(s, tz)} · ${utcToZoned(s, tz).time} – ${utcToZoned(e, tz).time} ${tz === TZ ? SCHEDULING_TZ_LABEL : tz}`;
 
 /* ------------------------------------------------------------------ */
 /* Reads                                                                */
@@ -139,7 +172,7 @@ export async function interviewWorkspace(user: SessionUser) {
     if (!id) return { interviewers: [], interviews: [], feedbacks: [] };
     const [me, ivs, fbs] = await Promise.all([
       getMyInterviewer(user).catch(() => null),
-      prisma.interview.findMany({ where: { interviewerId: id }, include: ivInclude, orderBy: { startsAt: "asc" } }),
+      prisma.interview.findMany({ where: personWhere(user.id, id), include: ivInclude, orderBy: { startsAt: "asc" } }),
       prisma.feedback.findMany({ where: { interviewerId: id }, include: fbInclude, orderBy: { submittedAt: "desc" } }),
     ]);
     return { interviewers: me ? [me] : [], interviews: ivs.map(toInterviewDTO), feedbacks: fbs.map(toFeedbackDTO) };
@@ -156,33 +189,47 @@ export async function listInterviews(user: SessionUser, f: z.infer<typeof interv
   const where: Prisma.InterviewWhereInput = {
     ...(f.status && { status: f.status }),
     ...(f.applicationId && { applicationId: f.applicationId }),
-    ...(f.interviewerId && { interviewerId: f.interviewerId }),
+    ...(f.interviewerId && (f.interviewerId.startsWith("hr:") ? { hostUserId: f.interviewerId.slice(3) } : { interviewerId: f.interviewerId })),
+    ...(f.kind && { kind: f.kind }),
+    ...(f.assigned === "me" && { hostUserId: user.id }),
     ...((f.from || f.to) && { startsAt: { ...(f.from && { gte: zonedToUtc(f.from, "00:00", TZ) }), ...(f.to && { lt: zonedToUtc(addDays(f.to, 1), "00:00", TZ) }) } }),
   };
-  if (user.role === "interviewer") where.interviewerId = user.interviewerId ?? "__none__";
-  const rows = await prisma.interview.findMany({ where, include: ivInclude, orderBy: { startsAt: "asc" }, take: 500 });
+  const scoped: Prisma.InterviewWhereInput = user.role === "interviewer" ? { AND: [where, personWhere(user.id, user.interviewerId)] } : where;
+  const rows = await prisma.interview.findMany({ where: scoped, include: ivInclude, orderBy: { startsAt: "asc" }, take: 500 });
   return rows.map(toInterviewDTO);
 }
 
-/** An interviewer may only read interviews assigned to them (others look like they don't exist). */
+/** An interviewer may only read interviews they conduct (others look like they don't exist). */
 async function loadVisible(user: SessionUser, id: string) {
   const row = await prisma.interview.findUnique({ where: { id }, include: ivInclude });
-  if (!row || (user.role === "interviewer" && row.interviewerId !== user.interviewerId)) throw new ApiError(404, "Interview not found");
+  const mine = !!row && ((!!user.interviewerId && row.interviewerId === user.interviewerId) || row.hostUserId === user.id);
+  if (!row || (user.role === "interviewer" && !mine)) throw new ApiError(404, "Interview not found");
   return row;
 }
 
 export async function getInterview(user: SessionUser, id: string) {
   const row = await loadVisible(user, id);
-  const [events, feedback, emails] = await Promise.all([
+  const staff = user.role !== "interviewer";
+  // an interviewer hosting an HR interview sees the stage and their own HR evaluation (not the decision)
+  const hostsHr = !staff && row.kind === "HR" && row.hostUserId === user.id;
+  const [events, feedback, emails, appExtra] = await Promise.all([
     prisma.interviewEvent.findMany({ where: { interviewId: id }, orderBy: { at: "asc" } }),
     prisma.feedback.findUnique({ where: { interviewId: id }, include: fbInclude }),
     user.role === "interviewer" ? Promise.resolve([]) : prisma.emailOutbox.findMany({ where: { interviewId: id }, orderBy: { createdAt: "desc" }, take: 30, select: { to: true, subject: true, status: true, lastError: true, createdAt: true, kind: true } }),
+    staff || hostsHr ? prisma.application.findUnique({ where: { id: row.applicationId }, select: { hrEvaluation: true, decision: true } }) : Promise.resolve(null),
   ]);
   return {
     interview: toInterviewDTO(row),
     candidate: { id: row.candidate.id, name: row.candidate.name, ...(user.role !== "interviewer" && { email: row.candidate.email }) },
     job: row.application.job,
-    application: { id: row.application.id, stage: row.application.stage, status: row.application.status },
+    application: {
+      id: row.application.id,
+      stage: row.application.stage,
+      status: row.application.status,
+      // HR evaluation and decision are internal: staff only
+      ...(staff && { hrEvaluation: (appExtra?.hrEvaluation ?? null) as HrEvaluation | null, decision: (appExtra?.decision ?? null) as FinalDecision | null }),
+      ...(hostsHr && { hrEvaluation: ((appExtra?.hrEvaluation as HrEvaluation | null)?.interviewId === row.id ? appExtra?.hrEvaluation : null) as HrEvaluation | null }),
+    },
     events: events.map((e) => ({ at: stamp(e.at), action: e.action, actor: e.actor, note: e.note, from: e.fromStartsAt ? stamp(e.fromStartsAt) : null, to: e.toStartsAt ? stamp(e.toStartsAt) : null })),
     feedback: feedback ? toFeedbackDTO(feedback) : null,
     emails: emails.map((m) => ({ to: m.to, subject: m.subject, status: m.status, error: m.lastError, at: stamp(m.createdAt), kind: m.kind })),
@@ -194,7 +241,7 @@ function scorecardState(row: { kind: string; status: string; feedback: string; s
   const now = Date.now();
   const reason =
     row.kind !== "Technical"
-      ? "HR interviews are evaluated on the HR Interview & Decisions page."
+      ? "HR interviews are evaluated with the HR interview feedback form."
       : row.status === "Cancelled"
         ? "This interview was cancelled, so feedback can't be submitted."
         : hasFeedback || row.feedback === "Submitted"
@@ -238,7 +285,7 @@ function windowFor(startDate: string) {
   return { from: zonedToUtc(weekStartOf(startDate), "00:00", TZ), to: zonedToUtc(addDays(weekStartOf(last), 7), "00:00", TZ) };
 }
 
-type IvProfile = Prisma.InterviewerGetPayload<{ include: { user: { select: { active: true; activatedAt: true } } } }>;
+type IvProfile = Prisma.InterviewerGetPayload<{ include: { user: { select: { id: true; active: true; activatedAt: true } } } }>;
 const rankable = (iv: IvProfile) => ({
   id: iv.id,
   name: iv.name,
@@ -255,10 +302,15 @@ const rankCtx = (app: AppRow) => ({ jobSkills: app.job.skills, candidateSkills: 
 
 /** Ranked interviewers for an application, with loads counted for the week of `date`. */
 async function rankFor(db: Db, app: AppRow, date: string, from: Date, to: Date, excludeId?: string) {
-  const ivs = await db.interviewer.findMany({ include: { user: { select: { active: true, activatedAt: true } } } });
-  const books = await bookingsWhere(db, { interviewerId: { in: ivs.map((i) => i.id) } }, from, to, excludeId);
+  const ivs = await db.interviewer.findMany({ include: { user: { select: { id: true, active: true, activatedAt: true } } } });
+  // HR interviews an interviewer hosts (HR-department interviewers) also block their calendar
+  const ivOfUser = new Map(ivs.filter((i) => i.user).map((i) => [i.user!.id, i.id]));
+  const books = await bookingsWhere(db, { OR: [{ interviewerId: { in: ivs.map((i) => i.id) } }, { hostUserId: { in: [...ivOfUser.keys()] } }] }, from, to, excludeId);
   const byIv = new Map<string, Booking[]>();
-  for (const x of books) if (x.interviewerId) byIv.set(x.interviewerId, [...(byIv.get(x.interviewerId) ?? []), x.b]);
+  for (const x of books) {
+    const ivId = x.interviewerId ?? (x.hostUserId ? ivOfUser.get(x.hostUserId) : undefined);
+    if (ivId) byIv.set(ivId, [...(byIv.get(ivId) ?? []), x.b]);
+  }
   const wk = weekStartOf(date);
   const ranked = rankInterviewers(rankCtx(app), ivs.map(rankable), (id) => (byIv.get(id) ?? []).filter((b) => weekStartOf(b.date) === wk).length);
   const hostOf = (id: string): SearchHost => {
@@ -278,7 +330,8 @@ export async function rankForApplication(applicationId: string, date?: string) {
 
 const HR_PREFIX = "hr:";
 
-export async function findAvailability(user: SessionUser, q: AvailabilityQuery) {
+export async function findAvailability(user: SessionUser, q0: Omit<AvailabilityQuery, "assignment"> & { assignment?: HrAssignment }) {
+  const q = { ...q0, assignment: q0.assignment ?? "self" };
   const app = await loadApplication(prisma, q.applicationId);
   const now = new Date();
   const today = todayIn(now);
@@ -290,9 +343,26 @@ export async function findAvailability(user: SessionUser, q: AvailabilityQuery) 
   let hosts: SearchHost[];
   const names = new Map<string, string>();
   if (q.kind === "HR") {
-    const own = (await bookingsWhere(prisma, { hostUserId: user.id }, from, to, q.excludeInterviewId)).map((x) => x.b);
-    hosts = [{ id: `${HR_PREFIX}${user.id}`, availability: [], maxPerWeek: null, bookings: own }];
-    names.set(hosts[0].id, user.name);
+    const target: Host & { kind: "hr" } = q.assignment === "other" ? await hrHost(prisma, q.hostUserId, user) : { kind: "hr", id: user.id, name: user.name, email: user.email, interviewerId: user.interviewerId };
+    const own = (await bookingsWhere(prisma, hostWhere(target), from, to, q.excludeInterviewId)).map((x) => x.b);
+    hosts = [{ id: `${HR_PREFIX}${target.id}`, availability: [], maxPerWeek: null, bookings: own }];
+    names.set(hosts[0].id, target.name);
+    if (q.assignment === "self") {
+      // Assign to myself: every working-hour slot of the chosen day, no suggestions or search.
+      const requestedProblem = slotRuleError(q.date, q.time, q.duration, now);
+      const at = checkHostSlot(hosts[0], candidateBusy, q.date, q.time, q.duration, now);
+      return {
+        mode: "self" as const,
+        host: { id: target.id, name: target.name },
+        requested: { date: q.date, time: q.time, duration: q.duration, problem: requestedProblem, free: at.ok, message: at.ok ? undefined : at.message },
+        suggestion: null,
+        alsoFree: [],
+        otherTimes: [],
+        ranked: [],
+        slots: slotGrid(hosts[0], candidateBusy, q.date, q.duration, now),
+        searchedWorkingDays: 0,
+      };
+    }
   } else {
     const r = await rankFor(prisma, app, q.date, from, to, q.excludeInterviewId);
     ranked = r.ranked.map((x) => {
@@ -317,18 +387,20 @@ export async function findAvailability(user: SessionUser, q: AvailabilityQuery) 
   const requestedProblem = slotRuleError(q.date, q.time, q.duration, now);
   const s = searchSlot({ hosts, candidateBusy, date: q.date, time: q.time, durationMin: q.duration, now });
   if (!s) {
-    throw new ApiError(422, `No ${q.kind === "HR" ? "free time in your calendar" : "suitable interviewer is available"} within the next ${SEARCH_WORKING_DAYS} working days (Mon–Fri, 09:00–18:00 ${SCHEDULING_TZ_LABEL}). Try a shorter duration, ${q.kind === "HR" ? "" : "add interviewers, "}or free up existing bookings.`, { ranked });
+    throw new ApiError(422, `No ${q.kind === "HR" ? `free time in ${names.get(hosts[0]!.id) ?? "the HR interviewer"}'s calendar` : "suitable interviewer is available"} within the next ${SEARCH_WORKING_DAYS} working days (Mon–Fri, 09:00–18:00 ${SCHEDULING_TZ_LABEL}). Try a shorter duration, ${q.kind === "HR" ? "" : "add interviewers, "}or free up existing bookings.`, { ranked });
   }
   const note = s.exact
     ? "The requested time is available."
     : requestedProblem
       ? `${requestedProblem} Suggesting the nearest valid slot.`
       : s.sameDay
-        ? "No suitable interviewer is free at the requested time; suggesting the nearest free time that day."
-        : `No suitable interviewer is free on ${q.date}${isWorkingDay(q.date) ? "" : " (not a working day)"}; suggesting the next available working day.`;
+        ? `${q.kind === "HR" ? `${names.get(s.hostId)} isn't` : "No suitable interviewer is"} free at the requested time; suggesting the nearest free time that day.`
+        : `${q.kind === "HR" ? `${names.get(s.hostId)} isn't` : "No suitable interviewer is"} free on ${q.date}${isWorkingDay(q.date) ? "" : " (not a working day)"}; suggesting the next available working day.`;
   const host = hosts.find((h) => h.id === s.hostId)!;
   const { startsAt, endsAt } = slotInstant(s.date, s.time, q.duration);
   return {
+    mode: q.kind === "HR" ? ("other" as const) : ("technical" as const),
+    host: q.kind === "HR" ? { id: s.hostId.slice(HR_PREFIX.length), name: names.get(s.hostId) ?? "" } : null,
     requested: { date: q.date, time: q.time, duration: q.duration, problem: requestedProblem },
     suggestion: {
       interviewerId: s.hostId.startsWith(HR_PREFIX) ? null : s.hostId,
@@ -345,6 +417,8 @@ export async function findAvailability(user: SessionUser, q: AvailabilityQuery) 
     alsoFree: hosts.filter((h) => h.id !== s.hostId && checkHostSlot(h, candidateBusy, s.date, s.time, q.duration, now).ok).map((h) => ({ interviewerId: h.id, name: names.get(h.id) ?? "" })),
     /** other free start times that day for the suggested interviewer */
     otherTimes: freeTimesOn(host, candidateBusy, s.date, q.duration, now).filter((t) => t !== s.time),
+    /** HR: the whole suggested day, so another valid slot can be picked manually */
+    slots: q.kind === "HR" ? slotGrid(host, candidateBusy, s.date, q.duration, now) : undefined,
     ranked,
     searchedWorkingDays: SEARCH_WORKING_DAYS,
   };
@@ -353,9 +427,20 @@ export async function findAvailability(user: SessionUser, q: AvailabilityQuery) 
 /* ------------------------------------------------------------------ */
 /* Booking guards                                                       */
 /* ------------------------------------------------------------------ */
-type Host = { kind: "interviewer"; id: string; name: string; email: string; availability: string[]; maxPerWeek: number } | { kind: "hr"; id: string; name: string; email: string };
-const hostKey = (h: Host) => (h.kind === "hr" ? `hr:${h.id}` : `iv:${h.id}`);
-const hostWhere = (h: Host): Prisma.InterviewWhereInput => (h.kind === "hr" ? { hostUserId: h.id } : { interviewerId: h.id });
+/**
+ * `userId` / `interviewerId`: the same person's other identity. An interviewer in the HR department can
+ * host HR interviews (by user id) and technical ones (by interviewer id); both count as their bookings.
+ */
+type Host =
+  | { kind: "interviewer"; id: string; name: string; email: string; availability: string[]; maxPerWeek: number; userId?: string | null }
+  | { kind: "hr"; id: string; name: string; email: string; interviewerId?: string | null };
+/** Advisory-lock keys for a host: both identities, so HR and technical bookings of one person serialise. */
+const hostKeys = (h: Host) => (h.kind === "hr" ? [`hr:${h.id}`, ...(h.interviewerId ? [`iv:${h.interviewerId}`] : [])] : [`iv:${h.id}`, ...(h.userId ? [`hr:${h.userId}`] : [])]);
+const personWhere = (userId: string | null | undefined, interviewerId: string | null | undefined): Prisma.InterviewWhereInput => {
+  const or: Prisma.InterviewWhereInput[] = [...(userId ? [{ hostUserId: userId }] : []), ...(interviewerId ? [{ interviewerId }] : [])];
+  return or.length === 1 ? or[0] : { OR: or };
+};
+const hostWhere = (h: Host): Prisma.InterviewWhereInput => (h.kind === "hr" ? personWhere(h.id, h.interviewerId) : personWhere(h.userId, h.id));
 
 /** Serialise bookings per interviewer and per candidate for this transaction (keys sorted: no deadlocks). */
 async function lockKeys(tx: Db, keys: string[]) {
@@ -371,6 +456,7 @@ async function assertSlotFree(db: Db, host: Host, candidateId: string, date: str
   if (!c.ok) throw new ApiError(c.reason === "rules" ? 422 : 409, c.reason === "busy" ? `${host.name} already has an interview at that time. Pick another slot.` : c.reason === "rules" ? c.message : `${c.reason === "candidate" ? c.message : `${host.name}: ${c.message}`} Pick another slot.`);
 }
 
+const isOpenDuplicate = (e: unknown) => (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") || /Interview_one_open_per_kind/.test(e instanceof Error ? e.message : String(e));
 const isOverlapViolation = (e: unknown) => /interview_(host_|candidate_)?no_overlap|exclusion constraint/i.test(e instanceof Error ? e.message : String(e));
 
 /** Technical host: must exist and still be eligible for this application. */
@@ -382,7 +468,38 @@ async function technicalHost(db: Db, app: AppRow, interviewerId: string | undefi
   const p = profiles.find((x) => x.id === interviewerId);
   if (!r || !p) throw new ApiError(404, "Interviewer not found");
   if (!r.eligible) throw new ApiError(409, `${r.name} can't interview this candidate: ${r.ineligibleReason}.`);
-  return { kind: "interviewer", id: p.id, name: p.name, email: p.email, availability: p.availability, maxPerWeek: p.maxPerWeek, score: r.score };
+  return { kind: "interviewer", id: p.id, name: p.name, email: p.email, availability: p.availability, maxPerWeek: p.maxPerWeek, userId: p.user?.id ?? null, score: r.score };
+}
+
+/**
+ * Who can host HR interviews: active, activated HR/admin accounts, and activated interviewer accounts
+ * whose interviewer profile is in the Human Resources department (HR staff added via the Interviewers page).
+ */
+const hrHostWhere = (): Prisma.UserWhereInput => ({
+  active: true,
+  passwordHash: { not: null },
+  OR: [{ role: { in: ["hr", "admin"] } }, { role: "interviewer", interviewer: { department: { in: departmentNamesFor(HR_DEPARTMENT), mode: "insensitive" } } }],
+});
+const hrHostSelect = { id: true, name: true, title: true, email: true, role: true, interviewerId: true } satisfies Prisma.UserSelect;
+
+async function hrHost(db: Db, hostUserId: string | undefined, actor: SessionUser): Promise<Host & { kind: "hr" }> {
+  if (!hostUserId) throw new ApiError(400, "Choose the HR interviewer.");
+  if (hostUserId === actor.id) throw new ApiError(400, "That's you: use “Assign to myself” instead.");
+  const u = await db.user.findFirst({ where: { id: hostUserId, ...hrHostWhere() }, select: hrHostSelect });
+  if (!u) {
+    const any = await db.user.findUnique({ where: { id: hostUserId }, select: { name: true, role: true, active: true, passwordHash: true } });
+    if (any && any.role !== "candidate" && (!any.active || !any.passwordHash)) throw new ApiError(409, `${any.name}'s account isn't active, so they can't host interviews.`);
+    throw new ApiError(404, "HR interviewer not found. Choose an HR user or an interviewer in the Human Resources department.");
+  }
+  return { kind: "hr", id: u.id, name: u.name, email: u.email, interviewerId: u.interviewerId };
+}
+
+/** HR hosts that can be assigned an HR interview (the signed-in user excluded), with their upcoming load. */
+export async function listHrHosts(actor: SessionUser) {
+  const users = await prisma.user.findMany({ where: { ...hrHostWhere(), id: { not: actor.id } }, select: hrHostSelect, orderBy: { name: "asc" } });
+  const now = new Date();
+  const counts = await Promise.all(users.map((u) => prisma.interview.count({ where: { ...personWhere(u.id, u.interviewerId), status: "Scheduled", startsAt: { gte: now } } })));
+  return users.map(({ interviewerId: _iv, ...u }, i) => ({ ...u, upcoming: counts[i] }));
 }
 
 const meetingSpec = (o: { round: string; candidate: string; job: string; host: string; startsAt: Date; endsAt: Date }): MeetingSpec => ({
@@ -399,22 +516,39 @@ const providerMsg = (e: unknown) => (e instanceof ProviderError || e instanceof 
 /* ------------------------------------------------------------------ */
 /* Emails                                                               */
 /* ------------------------------------------------------------------ */
-type Emails = { candidate: MailOutcome; interviewer: MailOutcome; previousInterviewer?: MailOutcome };
+/** `skipped`: deliberately not sent (the recipient made the change themselves, or nothing changed for them). */
+export type PartyMail = MailOutcome | { sent: false; skipped: string };
+type Emails = { candidate: PartyMail; interviewer: PartyMail; previousInterviewer?: PartyMail };
+const skip = (why: string): Promise<PartyMail> => Promise.resolve({ sent: false, skipped: why });
 
-async function emailParties(actor: SessionUser, row: IvRow, event: "scheduled" | "rescheduled" | "cancelled", origin: string, extra: { previousWhen?: string; reason?: string; previousHost?: { name: string; email: string } } = {}, ip?: string | null): Promise<Emails> {
+async function emailParties(
+  actor: SessionUser,
+  row: IvRow,
+  event: "scheduled" | "rescheduled" | "cancelled",
+  origin: string,
+  extra: { previousWhen?: string; reason?: string; previousHost?: { id?: string; name: string; email: string; portal?: "interviewer" | "hr" }; candidateUnchanged?: boolean } = {},
+  ip?: string | null,
+): Promise<Emails> {
   const when = whenOf(row.startsAt, row.endsAt, row.timezone);
   const host = row.interviewer ?? row.hostUser;
   const base = { candidateName: row.candidate.name, jobTitle: row.application.job.title, round: row.round, when, previousWhen: extra.previousWhen, withName: hostName(row), provider: row.provider, meetingLink: row.meetingLink, reason: extra.reason };
-  const portal = row.interviewerId ? `${origin}/interviewer/interviews/${row.id}` : `${origin}/hr/interviews/${row.id}`;
+  // interviewer accounts (also HR-department interviewers hosting HR interviews) use the interviewer portal
+  const portal = row.interviewerId || row.hostUser?.role === "interviewer" ? `${origin}/interviewer/interviews/${row.id}` : `${origin}/hr/interviews/${row.id}`;
   const send = (to: string, mail: ReturnType<typeof interviewEmail>) => deliverEmail({ to, subject: mail.subject, text: mail.text, html: mail.html, kind: `interview_${event}`, interviewId: row.id });
+  // HR interviews: no email to yourself about a change you made (the first booking still confirms it to you).
+  const selfHost = row.kind === "HR" && row.hostUserId === actor.id && event !== "scheduled";
+  const selfPrevious = !!extra.previousHost?.id && extra.previousHost.id === actor.id;
   const [candidate, interviewer, previousInterviewer] = await Promise.all([
-    send(row.candidate.email, interviewEmail({ ...base, event, audience: "candidate", recipientName: row.candidate.name })),
-    host ? send(host.email, interviewEmail({ ...base, event: extra.previousHost && event === "rescheduled" ? "scheduled" : event, previousWhen: extra.previousHost ? undefined : extra.previousWhen, audience: "interviewer", recipientName: host.name, portalLink: portal })) : Promise.resolve<MailOutcome>({ sent: false, error: "No interviewer email." }),
-    extra.previousHost
-      ? send(extra.previousHost.email, interviewEmail({ ...base, event: "cancelled", audience: "interviewer", recipientName: extra.previousHost.name, reason: `Reassigned to ${hostName(row)}`, portalLink: row.interviewerId ? `${origin}/interviewer/interviews` : portal }))
+    extra.candidateUnchanged ? skip("Nothing changed for the candidate.") : send(row.candidate.email, interviewEmail({ ...base, event, audience: "candidate", recipientName: row.candidate.name })),
+    selfHost ? skip("You made this change.") : host ? send(host.email, interviewEmail({ ...base, event: extra.previousHost && event === "rescheduled" ? "scheduled" : event, previousWhen: extra.previousHost ? undefined : extra.previousWhen, audience: "interviewer", recipientName: host.name, portalLink: portal, notes: row.notes || undefined })) : Promise.resolve<MailOutcome>({ sent: false, error: "No interviewer email." }),
+    extra.previousHost && selfPrevious
+      ? skip("You made this change.")
+      : extra.previousHost
+      ? send(extra.previousHost.email, interviewEmail({ ...base, event: "cancelled", audience: "interviewer", recipientName: extra.previousHost.name, reason: `Reassigned to ${hostName(row)}`, portalLink: extra.previousHost.portal === "interviewer" ? `${origin}/interviewer/interviews` : `${origin}/hr/interviews/${row.id}` }))
       : Promise.resolve(undefined),
   ]);
-  const failed = [!candidate.sent && "candidate", !interviewer.sent && "interviewer", previousInterviewer && !previousInterviewer.sent && "previous interviewer"].filter(Boolean);
+  const bad = (m?: PartyMail) => !!m && !m.sent && !("skipped" in m);
+  const failed = [bad(candidate) && "candidate", bad(interviewer) && "interviewer", bad(previousInterviewer) && "previous interviewer"].filter(Boolean);
   await audit(prisma, actor, failed.length ? "Interview email failed" : "Sent interview emails", `${row.candidate.name} · ${row.round} (${event})${failed.length ? `: not delivered to ${failed.join(", ")}` : ""}`, { candidateId: row.candidateId, applicationId: row.applicationId, ip });
   return { candidate, interviewer, ...(previousInterviewer && { previousInterviewer }) };
 }
@@ -430,8 +564,10 @@ export async function scheduleInterview(user: SessionUser, input: ScheduleDTO, o
   if (app.stage !== needStage) throw new ApiError(409, `${input.kind === "Technical" ? "Technical interviews are scheduled once the candidate reaches the Technical stage" : "HR interviews are scheduled in the HR Round"} (current stage: ${app.stage}).`);
   const open = await prisma.interview.count({ where: { applicationId: app.id, kind: input.kind, status: "Scheduled" } });
   if (open) throw new ApiError(409, `${app.candidate.name} already has a scheduled ${input.kind === "HR" ? "HR" : "technical"} interview. Reschedule or cancel it instead.`);
+  if (input.kind === "HR" && app.hrEvaluation) throw new ApiError(409, `HR interview feedback is already recorded for ${app.candidate.name}. Review it and make the final decision instead.`);
 
-  const host: Host & { score?: number } = input.kind === "Technical" ? await technicalHost(prisma, app, input.interviewerId, input.date) : { kind: "hr", id: user.id, name: user.name, email: user.email };
+  const host: Host & { score?: number } =
+    input.kind === "Technical" ? await technicalHost(prisma, app, input.interviewerId, input.date) : input.assignment === "other" ? await hrHost(prisma, input.hostUserId, user) : { kind: "hr", id: user.id, name: user.name, email: user.email };
   // Check before touching the provider so a taken slot doesn't create (and then delete) a meeting.
   await assertSlotFree(prisma, host, app.candidateId, input.date, input.time, input.duration);
   const { startsAt, endsAt } = slotInstant(input.date, input.time, input.duration);
@@ -467,10 +603,11 @@ export async function scheduleInterview(user: SessionUser, input: ScheduleDTO, o
   let id: string;
   try {
     id = await transaction(async (tx) => {
-      await lockKeys(tx, [hostKey(host), `cand:${app.candidateId}`]);
+      await lockKeys(tx, [...hostKeys(host), `cand:${app.candidateId}`]);
       await assertSlotFree(tx, host, app.candidateId, input.date, input.time, input.duration);
-      const cur = await tx.application.findUniqueOrThrow({ where: { id: app.id }, select: { stage: true, status: true } });
+      const cur = await tx.application.findUniqueOrThrow({ where: { id: app.id }, select: { stage: true, status: true, hrEvaluation: true } });
       if (cur.stage !== needStage) throw new ApiError(409, `The application moved to ${cur.stage} in the meantime. Reload and try again.`);
+      if (input.kind === "HR" && cur.hrEvaluation) throw new ApiError(409, "HR interview feedback was recorded in the meantime. Reload the page.");
       const iv = await tx.interview.create({
         data: {
           applicationId: app.id,
@@ -491,9 +628,11 @@ export async function scheduleInterview(user: SessionUser, input: ScheduleDTO, o
           meetingStatus: created ? "created" : "none",
           recommendationScore: host.score ?? null,
           createdById: user.id,
+          responsibleUserId: input.kind === "HR" ? user.id : null,
+          notes: input.notes ?? "",
         },
       });
-      const note = `${input.round} scheduled with ${host.name} on ${input.date} ${input.time} ${SCHEDULING_TZ_LABEL} (${input.provider}${source === "manual" ? ", manual link" : ""})`;
+      const note = `${input.round} scheduled with ${host.name}${input.kind === "HR" ? (host.id === user.id ? " (self-assigned)" : ` (assigned by ${user.name})`) : ""} on ${input.date} ${input.time} ${SCHEDULING_TZ_LABEL} (${input.provider}${source === "manual" ? ", manual link" : ""})`;
       await tx.interviewEvent.create({ data: { interviewId: iv.id, action: "Scheduled", toStartsAt: startsAt, actorId: user.id, actor: user.name, note } });
       await tx.stageEvent.create({ data: { applicationId: app.id, stage: cur.stage, note, actor: user.name } });
       if (cur.status === "On Hold") await tx.application.updateMany({ where: { id: app.id, status: "On Hold" }, data: { status: "In Progress" } });
@@ -506,6 +645,7 @@ export async function scheduleInterview(user: SessionUser, input: ScheduleDTO, o
       await conn.client.cancel(conn.secrets, created).catch((err) => log.error("orphaned_provider_meeting", { provider: pid, meetingId: created!.meetingId, eventId: created!.eventId, err: providerMsg(err) }));
     }
     if (isOverlapViolation(e)) throw new ApiError(409, "That slot was just booked by someone else. Pick another available slot.");
+    if (isOpenDuplicate(e)) throw new ApiError(409, `${app.candidate.name} already has a scheduled ${input.kind === "HR" ? "HR" : "technical"} interview. Reload the page.`);
     throw e;
   }
   const row = await prisma.interview.findUniqueOrThrow({ where: { id }, include: ivInclude });
@@ -525,21 +665,29 @@ async function loadScheduled(id: string) {
 
 export async function rescheduleInterview(user: SessionUser, id: string, input: RescheduleDTO, origin: string, ip?: string | null) {
   const row = await loadScheduled(id);
+  const reassigning = row.kind === "HR" && (input.assignment === "self" ? row.hostUserId !== user.id : input.assignment === "other" && input.hostUserId !== row.hostUserId);
+  assertCanManage(user, row, reassigning ? "reassign" : "change");
+  if (row.kind === "HR" && row.startsAt.getTime() <= Date.now()) throw new ApiError(409, "This HR interview has already started, so it can't be rescheduled or reassigned. Submit the feedback, or cancel it.");
   const duration = input.duration ?? row.duration;
   const rule = slotRuleError(input.date, input.time, duration);
   if (rule) throw new ApiError(422, rule);
   const app = await loadApplication(prisma, row.applicationId);
 
   let host: Host;
-  let previousHost: { name: string; email: string } | undefined;
+  let previousHost: { id?: string; name: string; email: string; portal?: "interviewer" | "hr" } | undefined;
   if (row.kind === "Technical") {
     const target = input.interviewerId ?? row.interviewerId!;
     host = await technicalHost(prisma, app, target, input.date, id);
-    if (target !== row.interviewerId && row.interviewer) previousHost = { name: row.interviewer.name, email: row.interviewer.email };
+    if (target !== row.interviewerId && row.interviewer) previousHost = { name: row.interviewer.name, email: row.interviewer.email, portal: "interviewer" };
   } else {
-    if (input.interviewerId) throw new ApiError(400, "HR interviews stay with their HR host.");
-    host = { kind: "hr", id: row.hostUserId!, name: row.hostUser?.name ?? "", email: row.hostUser?.email ?? "" };
+    if (input.interviewerId) throw new ApiError(400, "HR interviews are hosted by an HR user: reassign with “Assign to myself” or “Assign to another HR”.");
+    if (!reassigning) host = { kind: "hr", id: row.hostUserId!, name: row.hostUser?.name ?? "", email: row.hostUser?.email ?? "" };
+    else {
+      host = input.assignment === "self" ? { kind: "hr", id: user.id, name: user.name, email: user.email } : await hrHost(prisma, input.hostUserId, user);
+      if (row.hostUser) previousHost = { id: row.hostUser.id, name: row.hostUser.name, email: row.hostUser.email, portal: row.hostUser.role === "interviewer" ? "interviewer" : "hr" };
+    }
   }
+  if (row.kind === "Technical" && (input.assignment || input.hostUserId)) throw new ApiError(400, "Technical interviews are reassigned to another interviewer, not an HR user.");
 
   const pid = managedProvider(row);
   let link = row.meetingLink;
@@ -574,7 +722,7 @@ export async function rescheduleInterview(user: SessionUser, id: string, input: 
   const previousWhen = whenOf(row.startsAt, row.endsAt, row.timezone);
   try {
     await transaction(async (tx) => {
-      await lockKeys(tx, [hostKey(host), `cand:${row.candidateId}`]);
+      await lockKeys(tx, [...hostKeys(host), `cand:${row.candidateId}`]);
       await assertSlotFree(tx, host, row.candidateId, input.date, input.time, duration, id);
       const res = await tx.interview.updateMany({
         where: { id, status: "Scheduled", startsAt: row.startsAt, updatedAt: row.updatedAt },
@@ -585,14 +733,18 @@ export async function rescheduleInterview(user: SessionUser, id: string, input: 
           meetingLink: link,
           rescheduledFrom: `${prev.date} ${prev.time}`,
           ...(host.kind === "interviewer" && { interviewerId: host.id, recommendationScore: (host as Host & { score?: number }).score ?? row.recommendationScore }),
+          ...(host.kind === "hr" && { hostUserId: host.id }),
+          // pin the responsible HR on older rows before the host changes (it used to fall back to the host)
+          ...(row.kind === "HR" && !row.responsibleUserId && { responsibleUserId: responsibleOf(row) }),
           ...(conn && { meetingStatus: "updated" }),
         },
       });
       if (res.count === 0) throw new ApiError(409, "This interview changed in the meantime. Reload and try again.");
-      const note = `${row.round} moved from ${prev.date} ${prev.time} to ${input.date} ${input.time} ${SCHEDULING_TZ_LABEL}${previousHost ? `, reassigned from ${previousHost.name} to ${host.name}` : ""}: ${input.reason}`;
-      await tx.interviewEvent.create({ data: { interviewId: id, action: "Rescheduled", fromStartsAt: row.startsAt, toStartsAt: startsAt, actorId: user.id, actor: user.name, note } });
+      const moved = !sameTime;
+      const note = `${row.round} ${moved ? `moved from ${prev.date} ${prev.time} to ${input.date} ${input.time} ${SCHEDULING_TZ_LABEL}` : `on ${prev.date} ${prev.time} ${SCHEDULING_TZ_LABEL}`}${previousHost ? `${moved ? "," : ""} reassigned from ${previousHost.name} to ${host.name}` : link !== row.meetingLink && !moved ? " meeting link updated" : ""}: ${input.reason}`;
+      await tx.interviewEvent.create({ data: { interviewId: id, action: moved ? "Rescheduled" : previousHost ? "Reassigned" : "Meeting updated", fromStartsAt: row.startsAt, toStartsAt: startsAt, actorId: user.id, actor: user.name, note } });
       await tx.stageEvent.create({ data: { applicationId: row.applicationId, stage: app.stage, note, actor: user.name } });
-      await audit(tx, user, "Rescheduled interview", `${row.candidate.name} · ${note}`, { candidateId: row.candidateId, applicationId: row.applicationId, ip });
+      await audit(tx, user, moved ? "Rescheduled interview" : previousHost ? "Reassigned interview" : "Updated interview", `${row.candidate.name} · ${note}`, { candidateId: row.candidateId, applicationId: row.applicationId, ip });
     });
   } catch (e) {
     if (conn && pid) await conn.client.update(conn.secrets, ref, oldSpec).catch((err) => log.error("provider_meeting_revert_failed", { provider: pid, interviewId: id, err: providerMsg(err) }));
@@ -600,7 +752,7 @@ export async function rescheduleInterview(user: SessionUser, id: string, input: 
     throw e;
   }
   const fresh = await prisma.interview.findUniqueOrThrow({ where: { id }, include: ivInclude });
-  const emails = await emailParties(user, fresh, "rescheduled", origin, { previousWhen, previousHost }, ip);
+  const emails = await emailParties(user, fresh, "rescheduled", origin, { previousWhen, previousHost, candidateUnchanged: sameTime && link === row.meetingLink }, ip);
   return { interview: toInterviewDTO(fresh), emails };
 }
 
@@ -609,6 +761,7 @@ export async function rescheduleInterview(user: SessionUser, id: string, input: 
 /* ------------------------------------------------------------------ */
 export async function cancelInterview(user: SessionUser, id: string, input: CancelDTO, origin: string, ip?: string | null) {
   const row = await loadScheduled(id);
+  assertCanManage(user, row, "change");
   const pid = managedProvider(row);
   let meetingStatus = row.meetingStatus;
   let warning: string | undefined;
@@ -637,22 +790,6 @@ export async function cancelInterview(user: SessionUser, id: string, input: Canc
   const fresh = await prisma.interview.findUniqueOrThrow({ where: { id }, include: ivInclude });
   const emails = await emailParties(user, fresh, "cancelled", origin, { reason: input.reason }, ip);
   return { interview: toInterviewDTO(fresh), emails, ...(warning && { warning }) };
-}
-
-/** HR interviews are evaluated on the decisions page; this closes the interview itself. */
-export async function completeHrInterview(user: SessionUser, id: string, ip?: string | null) {
-  const row = await prisma.interview.findUnique({ where: { id }, include: ivInclude });
-  if (!row) throw new ApiError(404, "Interview not found");
-  if (row.kind !== "HR") throw new ApiError(409, "Technical interviews are completed by the interviewer's feedback.");
-  if (row.status !== "Scheduled") throw new ApiError(409, `This interview is already ${row.status.toLowerCase()}.`);
-  if (row.startsAt.getTime() > Date.now()) throw new ApiError(422, "An interview can be completed once it has started.");
-  await transaction(async (tx) => {
-    const res = await tx.interview.updateMany({ where: { id, status: "Scheduled" }, data: { status: "Completed", feedback: "Submitted" } });
-    if (res.count === 0) throw new ApiError(409, "This interview changed in the meantime. Reload and try again.");
-    await tx.interviewEvent.create({ data: { interviewId: id, action: "Completed", actorId: user.id, actor: user.name, note: "HR interview evaluation recorded" } });
-    await audit(tx, user, "Completed HR interview", `${row.candidate.name} · ${row.round}`, { candidateId: row.candidateId, applicationId: row.applicationId, ip });
-  });
-  return toInterviewDTO(await prisma.interview.findUniqueOrThrow({ where: { id }, include: ivInclude }));
 }
 
 /* ------------------------------------------------------------------ */

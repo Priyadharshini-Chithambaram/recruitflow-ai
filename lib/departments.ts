@@ -130,3 +130,84 @@ export function countsError(counts: CategoryCounts, dept: string): string | null
 }
 
 export const totalCount = (counts: CategoryCounts) => Object.values(counts).reduce((a: number, b) => a + (b ?? 0), 0);
+
+/* ------------------------------------------------------------------ */
+/* Interviewer expertise: department → domains                          */
+/* ------------------------------------------------------------------ */
+/**
+ * Domains per department. `suggested` are selected automatically when HR picks the department for an
+ * interviewer; `related` are listed first in the domain picker but not selected. Both count as a domain
+ * match for a job in that department when ranking technical interviewers.
+ */
+export const DEPARTMENT_DOMAINS: Record<string, { suggested: string[]; related: string[] }> = {
+  "Information Technology": { suggested: ["IT Infrastructure", "IT Support"], related: ["Networking", "System Administration"] },
+  "Software Engineering": { suggested: ["Web Development", "API Development"], related: ["Frontend Development", "Backend Development", "Full Stack Development", "Mobile Application Development", "Software Architecture"] },
+  "Quality Assurance & Testing": { suggested: ["Software Testing", "Test Automation"], related: ["Performance Testing", "Mobile Testing"] },
+  "Data & Analytics": { suggested: ["Data Science", "Data Analytics"], related: ["Machine Learning", "Business Intelligence", "Data Engineering"] },
+  "DevOps & Cloud": { suggested: ["DevOps", "Cloud Infrastructure"], related: ["Site Reliability Engineering", "Platform Engineering"] },
+  Cybersecurity: { suggested: ["Cybersecurity", "Information Security"], related: ["Network Security", "Cloud Security"] },
+  "UI/UX Design": { suggested: ["Product Design", "UI/UX Design"], related: ["User Research", "Interaction Design"] },
+  "Product Management": { suggested: ["Product Management"], related: ["Product Strategy", "Product Analytics"] },
+  "Business Analysis": { suggested: ["Business Analysis"], related: ["Process Improvement", "Requirements Engineering"] },
+  "Human Resources": { suggested: ["Human Resources", "Recruitment"], related: ["Talent Acquisition", "HR Operations"] },
+  Sales: { suggested: ["Sales", "Business Development"], related: ["Account Management"] },
+  Marketing: { suggested: ["Marketing", "Digital Marketing"], related: ["Brand Management", "Content Strategy"] },
+  "Finance & Accounting": { suggested: ["Finance", "Accounting"], related: ["Taxation", "Auditing"] },
+  "Customer Support": { suggested: ["Customer Support", "Customer Experience"], related: ["Technical Support"] },
+  Operations: { suggested: ["Operations", "Supply Chain"], related: ["Logistics", "Procurement"] },
+  "Legal & Compliance": { suggested: ["Legal", "Compliance"], related: ["Corporate Law", "Data Protection"] },
+  Administration: { suggested: ["Administration", "Office Management"], related: ["Facility Management"] },
+};
+
+/** Catalogue department for a name or an older alias; undefined when it isn't in the catalogue (no fallback). */
+export function knownDepartment(name: string | null | undefined): Department | undefined {
+  const n = (name ?? "").trim();
+  const canonical = ALIASES[n] ?? n;
+  return DEPARTMENTS.find((d) => d.name.toLowerCase() === canonical.toLowerCase());
+}
+
+/** Suggested + related domains of a department ([] for names outside the catalogue). */
+export function departmentDomains(name: string | null | undefined): { suggested: string[]; related: string[] } {
+  const d = knownDepartment(name);
+  return d ? (DEPARTMENT_DOMAINS[d.name] ?? { suggested: [], related: [] }) : { suggested: [], related: [] };
+}
+
+/** Comparison key for skills/domains: case- and whitespace-insensitive. */
+export const termKey = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+/** Tidy a custom term: trimmed, single spaces. */
+export const tidyTerm = (s: string) => s.trim().replace(/\s+/g, " ");
+
+/** Unique terms in order (case-insensitive); each takes the spelling of `known` when it matches one. */
+export function uniqueTerms(list: string[], known: string[] = []): string[] {
+  const canon = new Map(known.map((k) => [termKey(k), tidyTerm(k)]));
+  const out = new Map<string, string>();
+  for (const raw of list) {
+    const t = tidyTerm(raw);
+    if (!t) continue;
+    const k = termKey(t);
+    if (!out.has(k)) out.set(k, canon.get(k) ?? t);
+  }
+  return [...out.values()];
+}
+
+/** Every skill and domain the catalogue knows (all departments). */
+export const CATALOGUE_SKILLS = uniqueTerms(DEPARTMENTS.flatMap((d) => [...d.skills, ...d.optionalSkills]));
+export const CATALOGUE_DOMAINS = uniqueTerms(Object.values(DEPARTMENT_DOMAINS).flatMap((d) => [...d.suggested, ...d.related]));
+
+/**
+ * Domains after a department change: the previous department's automatic picks are replaced by the new
+ * department's suggestions; anything HR added by hand stays. Returns the new list and which of its
+ * entries are automatic.
+ */
+export function swapAutoDomains(current: string[], auto: string[], suggested: string[]): { domains: string[]; auto: string[] } {
+  const autoKeys = new Set(auto.map(termKey));
+  const manual = current.filter((d) => !autoKeys.has(termKey(d)));
+  const manualKeys = new Set(manual.map(termKey));
+  const added = suggested.filter((d) => !manualKeys.has(termKey(d)));
+  return { domains: [...manual, ...added], auto: added };
+}
+
+/** The department whose interviewers may host HR interviews. */
+export const HR_DEPARTMENT = "Human Resources";
+/** A catalogue department's name plus the older names that resolve to it. */
+export const departmentNamesFor = (name: string) => [name, ...Object.entries(ALIASES).filter(([, v]) => v === name).map(([k]) => k)];

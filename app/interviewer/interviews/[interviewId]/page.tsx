@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState, FilterSelect, Initials, MatchScore, Panel, ScorePill, StatusBadge } from "@/components/ui-kit";
-import { useInterviewerId } from "@/components/session";
+import { useInterviewerId, useViewer } from "@/components/session";
+import { HostedHrFeedback } from "@/components/hr-interview";
 import { feedbackActions, sel, useDb } from "@/lib/mock/store";
 import { SKILL_CONFIDENCE_THRESHOLD, simulateCodeEvaluation, validateSkills } from "@/lib/mock/logic";
 import type { Recommendation } from "@/lib/mock/types";
@@ -24,6 +25,7 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
   const { interviewId } = use(params);
   const db = useDb();
   const me = useInterviewerId();
+  const viewer = useViewer();
   const iv = db.interviews.find((i) => i.id === interviewId);
   const app = iv ? db.applications.find((a) => a.id === iv.applicationId) : undefined;
   const c = iv ? sel.candidate(db, iv.candidateId) : undefined;
@@ -52,7 +54,9 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
   }, []);
 
   if (!iv) return <EmptyState text="Interview not found." />;
-  if (iv.interviewerId !== me)
+  // HR interviews are hosted by user account (interviewers in the Human Resources department)
+  const isHr = iv.kind === "HR";
+  if (isHr ? iv.hostUserId !== viewer.id : iv.interviewerId !== me)
     return (
       <EmptyState
         text="This interview is assigned to another interviewer — you can only open your own interviews."
@@ -257,6 +261,18 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
           </TabsContent>
         </Tabs>
 
+        {isHr ? (
+          <Panel title="HR interview feedback">
+            {iv.status === "Cancelled" ? (
+              <p className="text-sm text-muted-foreground">This interview was cancelled{iv.cancelReason ? `: ${iv.cancelReason}` : ""}. No feedback needed.</p>
+            ) : (
+              <>
+                <HostedHrFeedback interview={iv} stage={app?.stage ?? "HR Round"} />
+                <p className="mt-3 text-[11px] text-muted-foreground">{iv.responsibleName ? `${iv.responsibleName} makes` : "The responsible HR makes"} the hiring decision after your feedback.</p>
+              </>
+            )}
+          </Panel>
+        ) : (
         <Panel
           title="Technical feedback scorecard"
           action={
@@ -344,6 +360,7 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
             </div>
           )}
         </Panel>
+        )}
       </div>
     </>
   );

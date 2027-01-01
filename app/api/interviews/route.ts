@@ -4,7 +4,7 @@ import { requireUser } from "@/lib/server/session";
 import { listInterviews, scheduleInterview } from "@/lib/server/services/interviews";
 import { interviewListQuerySchema, scheduleSchema } from "@/lib/validation/interview";
 
-/** GET /api/interviews?status=&from=&to=&interviewerId=&applicationId= — HR: all; interviewer: own only. */
+/** GET /api/interviews?status=&kind=&assigned=me&from=&to=&interviewerId=&applicationId= — HR: all; interviewer: own only. */
 export const GET = route(async (req) => {
   const user = await requireUser(["hr", "interviewer"]);
   return listInterviews(user, interviewListQuerySchema.parse(Object.fromEntries(req.nextUrl.searchParams)));

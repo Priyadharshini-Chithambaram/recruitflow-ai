@@ -43,6 +43,7 @@ model User {
   notes       CandidateNote[]
 
   hostedInterviews    Interview[]           @relation("HostedInterviews")
+  responsibleInterviews Interview[]         @relation("InterviewResponsible")
   createdInterviews   Interview[]           @relation("InterviewCreatedBy")
   cancelledInterviews Interview[]           @relation("InterviewCancelledBy")
   activationTokens    UserActivationToken[]
@@ -487,6 +488,12 @@ model Interview {
   cancelledBy         User?        @relation("InterviewCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
   createdById         String?
   createdBy           User?        @relation("InterviewCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  /// HR interviews: the HR who owns the final decision (defaults to the scheduler; null on older rows →
+  /// createdById, then hostUserId). Assigning a host does not make them responsible.
+  responsibleUserId   String?
+  responsibleUser     User?        @relation("InterviewResponsible", fields: [responsibleUserId], references: [id], onDelete: SetNull)
+  /// optional notes for the interviewer (internal; never sent to the candidate)
+  notes               String       @default("")
   createdAt           DateTime     @default(now()) @db.Timestamptz(3)
   updatedAt           DateTime     @updatedAt @db.Timestamptz(3)
 
@@ -495,6 +502,7 @@ model Interview {
 
   @@index([interviewerId, startsAt])
   @@index([hostUserId, startsAt])
+  @@index([responsibleUserId, status])
   @@index([candidateId, startsAt])
   @@index([applicationId])
 }

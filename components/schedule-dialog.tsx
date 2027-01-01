@@ -3,17 +3,21 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { AlertTriangle, CalendarClock, CheckCircle2, ExternalLink, Link2, Loader2, RefreshCw, Settings2, Sparkles, Video } from "lucide-react";
+import { AlertTriangle, CalendarClock, Check, CheckCircle2, ChevronsUpDown, ExternalLink, Link2, Loader2, RefreshCw, Settings2, Sparkles, UserRound, Users, Video } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useHrHosts } from "@/components/hr-interview";
+import { useViewer } from "@/components/session";
 import { Field, FilterSelect, Initials } from "@/components/ui-kit";
 import { api, errorMessage } from "@/lib/api-client";
 import { actorName, emailSummary, interviewActions, sel, useDb } from "@/lib/mock/store";
 import type { Interview } from "@/lib/mock/types";
 import { addDays, fromMin, isWorkingDay, SCHEDULING_TZ_LABEL, SLOT_STEP_MIN, todayIn, WORK_END_MIN, WORK_START_MIN } from "@/lib/scheduling";
-import { customLinkError, INTERVIEW_DURATIONS, isManualProvider, manualLinkError, manualLinkHint, MEETING_PROVIDERS, providerIdOf, type MeetingProviderLabel, type ProviderId } from "@/lib/validation/interview";
+import { customLinkError, type HrAssignment, INTERVIEW_DURATIONS, isManualProvider, manualLinkError, manualLinkHint, MEETING_PROVIDERS, providerIdOf, type MeetingProviderLabel, type ProviderId } from "@/lib/validation/interview";
 import type { ProviderConfigDTO } from "@/lib/validation/meeting-providers";
 import type { RankedInterviewer } from "@/lib/scheduling";
 import { cn } from "@/lib/utils";
@@ -25,9 +29,15 @@ const nextWorkingDay = () => {
   return d;
 };
 
+type Slot = { time: string; free: boolean; reason?: string; message?: string };
 type Availability = {
-  requested: { date: string; time: string; duration: number; problem: string | null };
-  suggestion: { interviewerId: string | null; interviewerName: string; date: string; time: string; exact: boolean; sameDay: boolean; note: string };
+  /** technical: ranked interviewers; self: your own calendar, no suggestions; other: another HR's calendar */
+  mode?: "technical" | "self" | "other";
+  host?: { id: string; name: string } | null;
+  requested: { date: string; time: string; duration: number; problem: string | null; free?: boolean; message?: string };
+  suggestion: { interviewerId: string | null; interviewerName: string; date: string; time: string; exact: boolean; sameDay: boolean; note: string } | null;
+  /** HR: every working-hour slot of one day with whether it can be booked */
+  slots?: Slot[];
   alsoFree: { interviewerId: string; name: string }[];
   otherTimes: string[];
   ranked: (RankedInterviewer & { atRequested: { free: boolean; message?: string } })[];
@@ -35,7 +45,7 @@ type Availability = {
 type Selection = { interviewerId: string | null; interviewerName: string; date: string; time: string };
 
 /** Debounced availability lookup (server ranks interviewers and searches up to 30 working days). */
-function useAvailability(q: { applicationId?: string; kind: "Technical" | "HR"; date: string; time: string; duration: number; interviewerId?: string; excludeInterviewId?: string; enabled: boolean }) {
+function useAvailability(q: { applicationId?: string; kind: "Technical" | "HR"; date: string; time: string; duration: number; interviewerId?: string; excludeInterviewId?: string; assignment?: HrAssignment; hostUserId?: string; enabled: boolean }) {
   const [data, setData] = useState<Availability | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -49,6 +59,8 @@ function useAvailability(q: { applicationId?: string; kind: "Technical" | "HR"; 
       const sp = new URLSearchParams({ applicationId: q.applicationId!, kind: q.kind, date: q.date, time: q.time, duration: String(q.duration) });
       if (q.interviewerId) sp.set("interviewerId", q.interviewerId);
       if (q.excludeInterviewId) sp.set("excludeInterviewId", q.excludeInterviewId);
+      if (q.assignment) sp.set("assignment", q.assignment);
+      if (q.hostUserId) sp.set("hostUserId", q.hostUserId);
       api<Availability>(`/api/interviews/availability?${sp}`, { signal: ctl.signal })
         .then((d) => (setData(d), setError(null)))
         .catch((e) => {
@@ -169,7 +181,12 @@ function MeetingLinkField({
   );
 }
 
-export function ScheduleInterviewDialog({ open, onOpenChange, kind, applicationId }: { open: boolean; onOpenChange: (o: boolean) => void; kind: "Technical" | "HR"; applicationId?: string }) {
+/** Schedule an interview: technical (ranked interviewers) or HR (assign to yourself or another HR). */
+export function ScheduleInterviewDialog(props: { open: boolean; onOpenChange: (o: boolean) => void; kind: "Technical" | "HR"; applicationId?: string }) {
+  return props.kind === "HR" ? <HrScheduleDialog {...props} /> : <TechnicalScheduleDialog {...props} />;
+}
+
+function TechnicalScheduleDialog({ open, onOpenChange, kind, applicationId }: { open: boolean; onOpenChange: (o: boolean) => void; kind: "Technical" | "HR"; applicationId?: string }) {
   const db = useDb();
   const eligible = useMemo(
     () => db.applications.filter((a) => (kind === "Technical" ? a.stage === "Technical" : a.stage === "HR Round") && !db.interviews.some((i) => i.applicationId === a.id && i.kind === kind && i.status === "Scheduled")),
@@ -185,9 +202,11 @@ export function ScheduleInterviewDialog({ open, onOpenChange, kind, applicationI
   const [touched, setTouched] = useState(false);
   const [pick, setPick] = useState<Selection | null>(null);
   const [saving, setSaving] = useState(false);
+  const [notes, setNotes] = useState("");
 
   useEffect(() => {
     if (!open) return;
+    setNotes("");
     setAppId(applicationId ?? eligible[0]?.id ?? "");
     setDate(nextWorkingDay());
     setTime("10:00");
@@ -202,7 +221,8 @@ export function ScheduleInterviewDialog({ open, onOpenChange, kind, applicationI
   const av = useAvailability({ applicationId: appId, kind, date, time, duration, enabled: open });
   // Follow the server's suggestion whenever the request changes; HR can then pick something else.
   useEffect(() => {
-    if (av.data) setPick({ interviewerId: av.data.suggestion.interviewerId, interviewerName: av.data.suggestion.interviewerName, date: av.data.suggestion.date, time: av.data.suggestion.time });
+    const sg = av.data?.suggestion;
+    if (sg) setPick({ interviewerId: sg.interviewerId, interviewerName: sg.interviewerName, date: sg.date, time: sg.time });
     else setPick(null);
   }, [av.data]);
 
@@ -229,6 +249,7 @@ export function ScheduleInterviewDialog({ open, onOpenChange, kind, applicationI
       duration,
       provider,
       ...(needsLink ? { meetingLink: link.trim() } : {}),
+      ...(notes.trim() ? { notes: notes.trim() } : {}),
     });
     setSaving(false);
     if (!r.ok) {
@@ -244,7 +265,7 @@ export function ScheduleInterviewDialog({ open, onOpenChange, kind, applicationI
   const s = av.data?.suggestion;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
+      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-4xl">
         <DialogHeader>
           <DialogTitle>Schedule {kind === "HR" ? "HR" : "technical"} interview</DialogTitle>
           <DialogDescription>
@@ -259,8 +280,8 @@ export function ScheduleInterviewDialog({ open, onOpenChange, kind, applicationI
             No candidates are waiting for a{kind === "HR" ? "n HR" : " technical"} interview. Candidates appear here after {kind === "HR" ? "a positive technical interview" : "passing the assessment"}.
           </p>
         ) : (
-          <div className="grid gap-5 lg:grid-cols-[1fr_300px]">
-            <div className="space-y-4">
+          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_280px]">
+            <div className="min-w-0 space-y-4">
               <Field label="Candidate">
                 <FilterSelect
                   value={appId}
@@ -268,11 +289,11 @@ export function ScheduleInterviewDialog({ open, onOpenChange, kind, applicationI
                   options={(applicationId ? db.applications.filter((a) => a.id === applicationId) : eligible).map((a) => ({ value: a.id, label: `${sel.candidateName(db, a.candidateId)} · ${sel.jobTitle(db, a.jobId)}` }))}
                 />
               </Field>
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
                 <Field label="Preferred date">
                   <Input type="date" min={todayIn()} value={date} onChange={(e) => setDate(e.target.value)} />
                 </Field>
-                <Field label={`Preferred time (${SCHEDULING_TZ_LABEL})`}>
+                <Field label={`Time (${SCHEDULING_TZ_LABEL})`}>
                   <FilterSelect value={time} onChange={setTime} options={TIMES.map((t) => ({ value: t, label: t }))} />
                 </Field>
                 <Field label="Duration">
@@ -300,18 +321,20 @@ export function ScheduleInterviewDialog({ open, onOpenChange, kind, applicationI
                   </p>
                   <p className="mt-0.5 text-xs text-muted-foreground">{s.note}</p>
                   {av.data!.otherTimes.length > 0 && pick && (
-                    <div className="mt-2 flex flex-wrap items-center gap-1">
-                      <span className="mr-1 text-[11px] text-muted-foreground">Other free times on {s.date}:</span>
-                      {[s.time, ...av.data!.otherTimes].sort().map((t) => (
-                        <button
-                          key={t}
-                          type="button"
-                          onClick={() => setPick({ interviewerId: s.interviewerId, interviewerName: s.interviewerName, date: s.date, time: t })}
-                          className={cn("rounded-md border px-2 py-0.5 font-mono text-[11px]", pick.date === s.date && pick.time === t && pick.interviewerId === s.interviewerId ? "border-primary bg-ai text-primary-foreground" : "hover:border-primary/40")}
-                        >
-                          {t}
-                        </button>
-                      ))}
+                    <div className="mt-2.5 space-y-1.5">
+                      <p className="text-[11px] text-muted-foreground">Other free times on {s.date}:</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[s.time, ...av.data!.otherTimes].sort().map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => setPick({ interviewerId: s.interviewerId, interviewerName: s.interviewerName, date: s.date, time: t })}
+                            className={cn("rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors", pick.date === s.date && pick.time === t && pick.interviewerId === s.interviewerId ? "border-primary bg-ai text-primary-foreground" : "hover:border-primary/40")}
+                          >
+                            {t}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -362,7 +385,7 @@ export function ScheduleInterviewDialog({ open, onOpenChange, kind, applicationI
                 </div>
               )}
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] sm:items-end">
                 <Field label="Round name">
                   <Input value={round} maxLength={120} onChange={(e) => setRound(e.target.value)} />
                 </Field>
@@ -379,28 +402,31 @@ export function ScheduleInterviewDialog({ open, onOpenChange, kind, applicationI
                 </Field>
               </div>
               <MeetingLinkField provider={provider} configs={configs} loading={providersLoading} onReload={reloadProviders} value={link} onChange={setLink} touched={touched} />
+              <NotesField value={notes} onChange={setNotes} />
             </div>
 
-            <aside className="space-y-4">
+            <aside className="space-y-4 lg:sticky lg:top-0 lg:self-start">
               <div className="rounded-xl border bg-muted/30 p-4 text-sm">
                 <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Booking</p>
-                <p className="font-medium">{round || `${kind} Interview`}</p>
-                <p className="text-xs text-muted-foreground">
+                <p className="font-medium break-words">{round || `${kind} Interview`}</p>
+                <p className="text-xs text-muted-foreground break-words">
                   {c?.name ?? "—"} · {job?.title ?? "—"}
                 </p>
                 {pick ? (
-                  <>
-                    <p className="mt-2 text-xs">
+                  <div className="mt-3 space-y-1 text-xs">
+                    <p>
                       {pick.date} · {pick.time} {SCHEDULING_TZ_LABEL} · {duration} min
                     </p>
-                    <p className="text-xs">With {kind === "HR" ? actorName() : pick.interviewerName}</p>
-                  </>
+                    <p>With {kind === "HR" ? actorName() : pick.interviewerName}</p>
+                  </div>
                 ) : (
-                  <p className="mt-2 text-xs text-muted-foreground">No slot selected yet.</p>
+                  <p className="mt-3 text-xs text-muted-foreground">No slot selected yet.</p>
                 )}
-                <p className="mt-2 flex items-center gap-1 text-[11px] text-muted-foreground">
-                  <Link2 className="size-3 shrink-0" />
-                  {provider === "Onsite" ? "Onsite · office" : needsLink ? (link.trim() || "Paste the meeting link") : `${provider} link generated on confirm`}
+                <p className="mt-3 flex items-start gap-1.5 text-[11px] text-muted-foreground">
+                  <Link2 className="mt-0.5 size-3 shrink-0" />
+                  <span className="break-all">
+                    {provider === "Onsite" ? "Onsite · office" : needsLink ? (link.trim() || "Paste the meeting link") : `${provider} link generated on confirm`}
+                  </span>
                 </p>
                 <p className="mt-3 text-[11px] text-muted-foreground">The candidate and the interviewer are emailed once the interview is saved.</p>
               </div>
@@ -422,6 +448,11 @@ export function ScheduleInterviewDialog({ open, onOpenChange, kind, applicationI
 }
 
 export function RescheduleDialog({ interview, onOpenChange }: { interview: Interview | null; onOpenChange: (o: boolean) => void }) {
+  if (interview?.kind === "HR") return <HrRescheduleDialog key={interview.id} interview={interview} onOpenChange={onOpenChange} />;
+  return <TechnicalRescheduleDialog interview={interview} onOpenChange={onOpenChange} />;
+}
+
+function TechnicalRescheduleDialog({ interview, onOpenChange }: { interview: Interview | null; onOpenChange: (o: boolean) => void }) {
   const db = useDb();
   const [date, setDate] = useState("");
   const [time, setTime] = useState("10:00");
@@ -605,6 +636,485 @@ export function CancelInterviewDialog({ interview, onOpenChange }: { interview: 
           )}
           <Button variant="destructive" disabled={saving || reason.trim().length < 5} onClick={() => run(false)}>
             {saving && <Loader2 className="size-4 animate-spin" />} {canForce ? "Try again" : "Cancel interview"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/* ================================================================== */
+/* HR interviews: assign to myself (manual slots) or another HR          */
+/* ================================================================== */
+function NotesField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <Field label="Interview notes (optional)">
+      <Textarea rows={2} maxLength={1000} value={value} onChange={(e) => onChange(e.target.value)} placeholder="Context for the interviewer: topics to cover, things to verify…" />
+      <span className="block text-[11px] text-muted-foreground">Shared with the interviewer only, never with the candidate.</span>
+    </Field>
+  );
+}
+
+/** Every working-hour slot of a day: free ones can be picked, past or booked ones are disabled with the reason. */
+function SlotPicker({ slots, value, onPick, date }: { slots: Slot[]; value: string | null; onPick: (t: string) => void; date: string }) {
+  const free = slots.filter((x) => x.free).length;
+  return (
+    <div>
+      <p className="mb-1.5 text-xs text-muted-foreground">
+        {date} · {free ? `${free} of ${slots.length} slots available` : "no free slots this day"} ({SCHEDULING_TZ_LABEL})
+      </p>
+      <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-6" role="listbox" aria-label={`Time slots on ${date}`}>
+        {slots.map((x) => (
+          <button
+            key={x.time}
+            type="button"
+            role="option"
+            aria-selected={value === x.time}
+            disabled={!x.free}
+            title={x.free ? `Book ${x.time}` : x.message}
+            onClick={() => onPick(x.time)}
+            className={cn(
+              "rounded-md border px-2 py-1.5 font-mono text-xs transition",
+              value === x.time ? "border-primary bg-ai text-primary-foreground" : x.free ? "hover:border-primary/50" : "cursor-not-allowed bg-muted/50 text-muted-foreground line-through opacity-60",
+            )}
+          >
+            {x.time}
+          </button>
+        ))}
+      </div>
+      {!free && <p className="mt-1.5 text-xs text-warning">Pick another date: every slot is past, booked or outside working hours.</p>}
+    </div>
+  );
+}
+
+/** Searchable list of the other HR users who can host the interview. */
+function HostPicker({ value, onChange, exclude }: { value: string; onChange: (id: string, name: string) => void; exclude?: string | null }) {
+  const { hosts, error } = useHrHosts(true);
+  const [open, setOpen] = useState(false);
+  const list = (hosts ?? []).filter((h) => h.id !== exclude);
+  const current = list.find((h) => h.id === value);
+  return (
+    <Field label="HR interviewer">
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button type="button" variant="outline" role="combobox" aria-expanded={open} className="w-full justify-between font-normal">
+            {current ? (
+              <span className="truncate">
+                {current.name} <span className="text-muted-foreground">· {current.title || current.role.toUpperCase()}</span>
+              </span>
+            ) : (
+              <span className="text-muted-foreground">{hosts === null ? "Loading HR users…" : "Search HR users…"}</span>
+            )}
+            <ChevronsUpDown className="size-4 opacity-50" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
+          <Command>
+            <CommandInput placeholder="Search by name or email…" />
+            <CommandList>
+              <CommandEmpty>{error ?? "No other active HR users."}</CommandEmpty>
+              <CommandGroup>
+                {list.map((h) => (
+                  <CommandItem key={h.id} value={`${h.name} ${h.email}`} onSelect={() => (onChange(h.id, h.name), setOpen(false))}>
+                    <Initials name={h.name} className="size-6 text-[10px]" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm">{h.name}</p>
+                      <p className="truncate text-[11px] text-muted-foreground">
+                        {h.title || h.role.toUpperCase()} · {h.upcoming} upcoming
+                      </p>
+                    </div>
+                    {h.id === value && <Check className="size-4 text-primary" />}
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </CommandList>
+          </Command>
+        </PopoverContent>
+      </Popover>
+      {hosts && list.length === 0 && <span className="block text-[11px] text-muted-foreground">No other active HR users yet. Use “Assign to myself”, or ask an admin to add HR accounts.</span>}
+    </Field>
+  );
+}
+
+/** Inline assignment choice (no tabs): host it yourself or hand it to another HR. */
+function AssignmentCards({ value, onChange, me, disabledOther }: { value: HrAssignment; onChange: (a: HrAssignment) => void; me: string; disabledOther?: string }) {
+  const card = (a: HrAssignment, title: string, body: React.ReactNode, icon: React.ReactNode, disabled?: string) => (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={value === a}
+      disabled={!!disabled}
+      title={disabled}
+      onClick={() => onChange(a)}
+      className={cn("flex flex-1 items-start gap-3 rounded-lg border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-50", value === a ? "border-primary bg-accent/50 ring-1 ring-primary/30" : "hover:border-primary/40")}
+    >
+      <span className={cn("mt-0.5 grid size-7 shrink-0 place-items-center rounded-full", value === a ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>{icon}</span>
+      <span>
+        <span className="block text-sm font-medium">{title}</span>
+        <span className="block text-xs text-muted-foreground">{body}</span>
+      </span>
+    </button>
+  );
+  return (
+    <div className="flex flex-col gap-2 sm:flex-row" role="radiogroup" aria-label="Assignment">
+      {card(
+        "self",
+        "Assign to myself",
+        <>
+          {me} <span className="rounded bg-primary/10 px-1 text-[10px] font-semibold text-primary">You</span> · pick any free slot
+        </>,
+        <UserRound className="size-4" />,
+      )}
+      {card("other", "Assign to another HR", "Their availability decides the suggested slot", <Users className="size-4" />, disabledOther)}
+    </div>
+  );
+}
+
+function HrScheduleDialog({ open, onOpenChange, applicationId }: { open: boolean; onOpenChange: (o: boolean) => void; applicationId?: string }) {
+  const db = useDb();
+  const me = useViewer();
+  const eligible = useMemo(() => db.applications.filter((a) => a.stage === "HR Round" && !a.hrEvaluation && !db.interviews.some((i) => i.applicationId === a.id && i.kind === "HR" && i.status === "Scheduled")), [db]);
+  const [appId, setAppId] = useState("");
+  const [assignment, setAssignment] = useState<HrAssignment>("self");
+  const [host, setHost] = useState<{ id: string; name: string } | null>(null);
+  const [date, setDate] = useState(nextWorkingDay());
+  const [time, setTime] = useState("10:00");
+  const [duration, setDuration] = useState(45);
+  const [provider, setProvider] = useState<MeetingProviderLabel>("Google Meet");
+  const [round, setRound] = useState("HR Interview");
+  const [link, setLink] = useState("");
+  const [notes, setNotes] = useState("");
+  const [touched, setTouched] = useState(false);
+  const [pick, setPick] = useState<{ date: string; time: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setAppId(applicationId ?? eligible[0]?.id ?? "");
+    setAssignment("self");
+    setHost(null);
+    setDate(nextWorkingDay());
+    setTime("10:00");
+    setDuration(45);
+    setRound("HR Interview");
+    setLink("");
+    setNotes("");
+    setTouched(false);
+    setPick(null);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Switching assignment invalidates the chosen interviewer and slot.
+  const switchAssignment = (a: HrAssignment) => {
+    if (a === assignment) return;
+    setAssignment(a);
+    setHost(null);
+    setPick(null);
+  };
+
+  const { configs, loading: providersLoading, reload: reloadProviders } = useProviderReadiness(open);
+  const ready = assignment === "self" || !!host;
+  const av = useAvailability({ applicationId: appId, kind: "HR", date, time, duration, assignment, hostUserId: assignment === "other" ? host?.id : undefined, enabled: open && ready });
+  useEffect(() => {
+    // another HR: follow the server's suggestion; myself: nothing is preselected except a still-free choice
+    if (!av.data) return setPick(null);
+    if (av.data.mode === "other" && av.data.suggestion) setPick({ date: av.data.suggestion.date, time: av.data.suggestion.time });
+    if (av.data.mode === "self") setPick((p) => (p && p.date === date && av.data!.slots?.some((x) => x.time === p.time && x.free) ? p : null));
+  }, [av.data]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const app = db.applications.find((a) => a.id === appId);
+  const c = app ? sel.candidate(db, app.candidateId) : undefined;
+  const job = app ? sel.job(db, app.jobId) : undefined;
+  const pid = providerIdOf(provider);
+  const isCustom = isManualProvider(provider);
+  const needsLink = isCustom || (!!pid && configs !== null && !configs[pid]?.ready);
+  const linkErr = isCustom ? customLinkError(link) : needsLink ? manualLinkError(pid!, link) : null;
+  const hostName = assignment === "self" ? me.name : (host?.name ?? "");
+  const s = av.data?.suggestion;
+  const slotsDay = av.data?.mode === "other" ? (s?.date ?? date) : date;
+
+  const confirm = async () => {
+    setTouched(true);
+    if (!app || !pick) return toast.error("Choose an available slot.");
+    if (assignment === "other" && !host) return toast.error("Choose the HR interviewer.");
+    if (linkErr) return toast.error(linkErr);
+    setSaving(true);
+    const r = await interviewActions.schedule({
+      applicationId: app.id,
+      kind: "HR",
+      assignment,
+      ...(assignment === "other" && host ? { hostUserId: host.id } : {}),
+      round: round.trim() || "HR Interview",
+      date: pick.date,
+      time: pick.time,
+      duration,
+      provider,
+      ...(needsLink ? { meetingLink: link.trim() } : {}),
+      ...(notes.trim() ? { notes: notes.trim() } : {}),
+    });
+    setSaving(false);
+    if (!r.ok) {
+      toast.error(r.error);
+      av.reload();
+      return;
+    }
+    const mail = emailSummary(r.value.emails, assignment === "self");
+    (mail.ok ? toast.success : toast.warning)(`${round} scheduled with ${assignment === "self" ? "you" : r.value.interview.interviewer} on ${r.value.interview.date} at ${r.value.interview.time} ${SCHEDULING_TZ_LABEL}. ${mail.text}`);
+    onOpenChange(false);
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-4xl">
+        <DialogHeader>
+          <DialogTitle>Schedule HR interview</DialogTitle>
+          <DialogDescription>Host it yourself and pick any free slot, or assign another HR and use their availability (Mon–Fri, 09:00–18:00 {SCHEDULING_TZ_LABEL}).</DialogDescription>
+        </DialogHeader>
+
+        {eligible.length === 0 && !applicationId ? (
+          <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">No candidates are waiting for an HR interview. Candidates appear here after a positive technical interview.</p>
+        ) : (
+          <div className="grid gap-5 lg:grid-cols-[1fr_280px]">
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Candidate" className="sm:col-span-2">
+                  {applicationId ? (
+                    <Input readOnly value={c?.name ?? ""} />
+                  ) : (
+                    <FilterSelect value={appId} onChange={(v) => (setAppId(v), setPick(null))} options={eligible.map((a) => ({ value: a.id, label: sel.candidateName(db, a.candidateId) }))} />
+                  )}
+                </Field>
+                <Field label="Interview type">
+                  <Input readOnly value="HR Interview" />
+                </Field>
+                <Field label="Job title" className="sm:col-span-3">
+                  <Input readOnly value={job?.title ?? ""} />
+                </Field>
+              </div>
+
+              <AssignmentCards value={assignment} onChange={switchAssignment} me={me.name} />
+              {assignment === "other" && <HostPicker value={host?.id ?? ""} onChange={(id, name) => (setHost({ id, name }), setPick(null))} />}
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Interview date">
+                  <Input type="date" min={todayIn()} value={date} onChange={(e) => (setDate(e.target.value), setPick(null))} />
+                </Field>
+                {assignment === "other" && (
+                  <Field label={`Preferred time (${SCHEDULING_TZ_LABEL})`}>
+                    <FilterSelect value={time} onChange={setTime} options={TIMES.map((t) => ({ value: t, label: t }))} />
+                  </Field>
+                )}
+                <Field label="Duration">
+                  <FilterSelect value={String(duration)} onChange={(v) => (setDuration(Number(v)), setPick(null))} options={INTERVIEW_DURATIONS.map((v) => ({ value: String(v), label: `${v} min` }))} />
+                </Field>
+              </div>
+              {!isWorkingDay(date) && <p className="text-xs text-warning">That date is a weekend{assignment === "other" ? "; the next working day will be suggested." : ". Pick a weekday."}</p>}
+
+              {!ready ? (
+                <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">Choose the HR interviewer to see their available slots.</p>
+              ) : av.loading && !av.data ? (
+                <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader2 className="size-4 animate-spin" /> {assignment === "self" ? "Loading your calendar…" : `Checking ${host?.name}'s availability…`}
+                </p>
+              ) : null}
+              {ready && av.error && (
+                <p className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" /> {av.error}
+                </p>
+              )}
+
+              {ready && av.data?.mode === "other" && s && (
+                <div className={cn("rounded-lg border p-3 text-sm", s.exact ? "border-success/30 bg-success/5" : "border-warning/30 bg-warning/5")}>
+                  <p className="flex items-center gap-1.5 font-medium">
+                    {s.exact ? <CheckCircle2 className="size-4 text-success" /> : <CalendarClock className="size-4 text-warning" />}
+                    Suggested: {s.date} at {s.time} {SCHEDULING_TZ_LABEL} with {s.interviewerName}
+                  </p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">{s.note}</p>
+                </div>
+              )}
+              {ready && av.data?.slots && <SlotPicker slots={av.data.slots} date={slotsDay} value={pick?.date === slotsDay ? pick.time : null} onPick={(t) => setPick({ date: slotsDay, time: t })} />}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Round name">
+                  <Input value={round} maxLength={120} onChange={(e) => setRound(e.target.value)} />
+                </Field>
+                <Field label="Meeting provider">
+                  <FilterSelect
+                    value={provider}
+                    onChange={(v) => (setProvider(v as MeetingProviderLabel), setTouched(false))}
+                    options={MEETING_PROVIDERS.map((p) => {
+                      const id = providerIdOf(p);
+                      const status = id && configs ? (configs[id]?.ready ? " · connected" : " · not connected") : "";
+                      return { value: p, label: p === "Onsite" ? "Onsite (office)" : p === "Other / Manual" ? "Other / Manual link" : `${p}${status}` };
+                    })}
+                  />
+                </Field>
+              </div>
+              <MeetingLinkField provider={provider} configs={configs} loading={providersLoading} onReload={reloadProviders} value={link} onChange={setLink} touched={touched} />
+              <NotesField value={notes} onChange={setNotes} />
+            </div>
+
+            <aside className="space-y-4">
+              <div className="rounded-xl border bg-muted/30 p-4 text-sm">
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Booking</p>
+                <p className="font-medium">{round || "HR Interview"}</p>
+                <p className="text-xs text-muted-foreground">
+                  {c?.name ?? "—"} · {job?.title ?? "—"}
+                </p>
+                <p className="mt-2 text-xs">
+                  With {hostName || "—"}
+                  {assignment === "self" && <span className="ml-1 rounded bg-primary/10 px-1 text-[10px] font-semibold text-primary">You</span>}
+                </p>
+                <p className="mt-1 text-xs">{pick ? `${pick.date} · ${pick.time} ${SCHEDULING_TZ_LABEL} · ${duration} min` : <span className="text-muted-foreground">No slot selected yet.</span>}</p>
+                <p className="mt-2 flex items-center gap-1 text-[11px] text-muted-foreground">
+                  <Link2 className="size-3 shrink-0" />
+                  {provider === "Onsite" ? "Onsite · office" : needsLink ? link.trim() || "Paste the meeting link" : `${provider} link generated on confirm`}
+                </p>
+                <p className="mt-3 text-[11px] text-muted-foreground">
+                  {assignment === "self" ? "The candidate is emailed the invitation and you get an organizer copy." : "The candidate and the assigned HR are emailed. You stay responsible for the final decision."}
+                </p>
+              </div>
+            </aside>
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button onClick={confirm} disabled={!app || !pick || saving || av.loading || (assignment === "other" && !host) || (needsLink && !!linkErr && touched)}>
+            {saving && <Loader2 className="size-4 animate-spin" />} Schedule interview
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Reschedule or reassign an HR interview, keeping the assignment's slot rules (manual for yourself, availability for others). */
+function HrRescheduleDialog({ interview, onOpenChange }: { interview: Interview; onOpenChange: (o: boolean) => void }) {
+  const db = useDb();
+  const me = useViewer();
+  const canReassign = me.role === "admin" || interview.responsibleUserId === me.id;
+  const initial: HrAssignment = interview.hostUserId === me.id ? "self" : "other";
+  const [assignment, setAssignment] = useState<HrAssignment>(initial);
+  const [host, setHost] = useState<{ id: string; name: string } | null>(initial === "other" && interview.hostUserId ? { id: interview.hostUserId, name: interview.interviewer } : null);
+  const [date, setDate] = useState(() => (interview.date < todayIn() || !isWorkingDay(interview.date) ? nextWorkingDay() : interview.date));
+  const [time, setTime] = useState(TIMES.includes(interview.time) ? interview.time : "10:00");
+  const [pick, setPick] = useState<{ date: string; time: string } | null>(null);
+  const [reason, setReason] = useState("");
+  const [link, setLink] = useState(interview.meetingSource === "manual" ? (interview.meetingLink ?? "") : "");
+  const [saving, setSaving] = useState(false);
+
+  const switchAssignment = (a: HrAssignment) => {
+    if (a === assignment) return;
+    setAssignment(a);
+    setHost(null);
+    setPick(null);
+  };
+  const ready = assignment === "self" || !!host;
+  const av = useAvailability({
+    applicationId: interview.applicationId,
+    kind: "HR",
+    date,
+    time,
+    duration: interview.duration,
+    assignment,
+    hostUserId: assignment === "other" ? host?.id : undefined,
+    excludeInterviewId: interview.id,
+    enabled: ready,
+  });
+  useEffect(() => {
+    if (!av.data) return setPick(null);
+    if (av.data.mode === "other" && av.data.suggestion) setPick({ date: av.data.suggestion.date, time: av.data.suggestion.time });
+    if (av.data.mode === "self") setPick((p) => (p && p.date === date && av.data!.slots?.some((x) => x.time === p.time && x.free) ? p : null));
+  }, [av.data]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const manualPid = interview.meetingSource === "manual" ? providerIdOf(interview.provider) : null;
+  const isCustomManual = interview.meetingSource === "manual" && isManualProvider(interview.provider);
+  const linkErr = manualPid ? manualLinkError(manualPid, link) : isCustomManual ? customLinkError(link) : null;
+  const s = av.data?.suggestion;
+  const slotsDay = av.data?.mode === "other" ? (s?.date ?? date) : date;
+  const newHostId = assignment === "self" ? me.id : host?.id;
+  const reassigning = newHostId !== interview.hostUserId;
+  const sameSlot = pick?.date === interview.date && pick?.time === interview.time;
+
+  const submit = async () => {
+    if (!pick) return toast.error("Choose an available slot.");
+    if (reason.trim().length < 3) return toast.error("Give a short reason for the change.");
+    if (linkErr) return toast.error(linkErr);
+    setSaving(true);
+    const r = await interviewActions.reschedule(interview.id, {
+      date: pick.date,
+      time: pick.time,
+      reason: reason.trim(),
+      ...(reassigning ? { assignment, ...(assignment === "other" && host ? { hostUserId: host.id } : {}) } : {}),
+      ...(manualPid || isCustomManual ? { meetingLink: link.trim() } : {}),
+    });
+    setSaving(false);
+    if (!r.ok) {
+      toast.error(r.error);
+      av.reload();
+      return;
+    }
+    const mail = emailSummary(r.value.emails, assignment === "self");
+    (mail.ok ? toast.success : toast.warning)(`${reassigning ? `Reassigned to ${assignment === "self" ? "you" : r.value.interview.interviewer}` : "Interview updated"}: ${r.value.interview.date} at ${r.value.interview.time} ${SCHEDULING_TZ_LABEL}. ${mail.text}`);
+    onOpenChange(false);
+  };
+
+  return (
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle>Reschedule or reassign HR interview</DialogTitle>
+          <DialogDescription>
+            {sel.candidateName(db, interview.candidateId)} · {interview.round} with {interview.hostUserId === me.id ? "you" : interview.interviewer} (currently {interview.date} {interview.time} {SCHEDULING_TZ_LABEL})
+          </DialogDescription>
+        </DialogHeader>
+        {canReassign ? (
+          <>
+            <AssignmentCards value={assignment} onChange={switchAssignment} me={me.name} />
+            {assignment === "other" && <HostPicker value={host?.id ?? ""} onChange={(id, name) => (setHost({ id, name }), setPick(null))} />}
+          </>
+        ) : (
+          <p className="text-xs text-muted-foreground">Only the responsible HR ({interview.responsibleName ?? "—"}) or an admin can reassign this interview; you can change its time.</p>
+        )}
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Date">
+            <Input type="date" min={todayIn()} value={date} onChange={(e) => (setDate(e.target.value), setPick(null))} />
+          </Field>
+          {assignment === "other" && (
+            <Field label={`Preferred time (${SCHEDULING_TZ_LABEL})`}>
+              <FilterSelect value={time} onChange={setTime} options={TIMES.map((t) => ({ value: t, label: t }))} />
+            </Field>
+          )}
+        </div>
+        {ready && av.loading && !av.data && (
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Loader2 className="size-3.5 animate-spin" /> Checking availability…
+          </p>
+        )}
+        {ready && av.error && (
+          <p className="flex items-start gap-1.5 text-xs text-destructive">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" /> {av.error}
+          </p>
+        )}
+        {ready && av.data?.mode === "other" && s && <p className={cn("text-xs", s.exact ? "text-success" : "text-warning")}>{s.exact ? `${s.interviewerName} and the candidate are free at that time.` : `${s.note} Suggested: ${s.date} at ${s.time}.`}</p>}
+        {ready && av.data?.slots && <SlotPicker slots={av.data.slots} date={slotsDay} value={pick?.date === slotsDay ? pick.time : null} onPick={(t) => setPick({ date: slotsDay, time: t })} />}
+        {(manualPid || isCustomManual) && (
+          <Field label={`${interview.provider} meeting link`} error={link ? (linkErr ?? undefined) : undefined}>
+            <Input value={link} onChange={(e) => setLink(e.target.value)} placeholder={manualPid ? manualLinkHint(manualPid) : "https://…"} maxLength={500} />
+          </Field>
+        )}
+        <Field label="Reason (shared in the history)">
+          <Textarea rows={2} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Candidate requested a later time" />
+        </Field>
+        {sameSlot && !reassigning && link === (interview.meetingLink ?? "") && <p className="text-xs text-muted-foreground">Pick a different slot, interviewer or link.</p>}
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
+            Keep as is
+          </Button>
+          <Button disabled={!pick || saving || av.loading || !ready || reason.trim().length < 3 || !!linkErr} onClick={submit}>
+            {saving && <Loader2 className="size-4 animate-spin" />} {reassigning ? "Reassign" : "Reschedule"}
           </Button>
         </DialogFooter>
       </DialogContent>

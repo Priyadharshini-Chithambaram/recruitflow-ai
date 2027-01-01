@@ -1,4 +1,6 @@
 import "server-only";
+import { knownDepartment } from "@/lib/departments";
+import { canonicalExpertise } from "./interviewer-catalogue";
 import bcrypt from "bcryptjs";
 import type { Prisma } from "@prisma/client";
 import type { z } from "zod";
@@ -159,8 +161,16 @@ async function assertEmailFree(tx: Tx | typeof prisma, email: string, exceptInte
 /* ------------------------------------------------------------------ */
 /* HR: create / update / delete / resend                                */
 /* ------------------------------------------------------------------ */
+/** A department from the catalogue (older aliases resolve to their current name). */
+function catalogueDepartment(name: string) {
+  const d = knownDepartment(name);
+  if (!d) throw new ApiError(400, `Choose a department from the list (“${name}” isn't one).`);
+  return d.name;
+}
+
 export async function createInterviewer(actor: SessionUser, raw: InterviewerCreateDTO, origin: string, ip?: string | null) {
-  const input = { ...raw, email: raw.email.trim().toLowerCase() };
+  const canon = await canonicalExpertise(raw.skills, raw.domains);
+  const input = { ...raw, email: raw.email.trim().toLowerCase(), department: catalogueDepartment(raw.department), skills: canon.skills!, domains: canon.domains! };
   await assertEmailFree(prisma, input.email);
   const { created, token } = await transaction(async (tx) => {
     await assertEmailFree(tx, input.email);
@@ -178,7 +188,9 @@ export async function createInterviewer(actor: SessionUser, raw: InterviewerCrea
   return { interviewer: toInterviewerDTO(r, { scheduled: 0, completed: 0, pendingFeedback: 0, total: 0 }), delivery };
 }
 
-export async function updateInterviewer(actor: SessionUser, id: string, raw: InterviewerUpdateDTO, origin: string, ip?: string | null) {
+export async function updateInterviewer(actor: SessionUser, id: string, raw0: InterviewerUpdateDTO, origin: string, ip?: string | null) {
+  const canon = await canonicalExpertise(raw0.skills, raw0.domains);
+  const raw = { ...raw0, ...(canon.skills && { skills: canon.skills }), ...(canon.domains && { domains: canon.domains }) };
   const input = raw.email === undefined ? raw : { ...raw, email: raw.email.trim().toLowerCase() };
   const { reissued, email, name } = await transaction(async (tx) => {
     const cur = await tx.interviewer.findUnique({ where: { id }, include: { user: { select: { id: true, activatedAt: true, active: true } } } });
@@ -198,6 +210,8 @@ export async function updateInterviewer(actor: SessionUser, id: string, raw: Int
         if (upcoming) throw new ApiError(409, `${cur.name} has ${upcoming} scheduled interview${upcoming === 1 ? "" : "s"}. Reschedule them with another interviewer or cancel them before deactivating the account.`);
       }
     }
+    // older records may carry a department outside the catalogue: kept as is until someone changes it
+    if (input.department !== undefined && input.department !== cur.department) input.department = catalogueDepartment(input.department);
     const { active, ...profile } = input;
     const iv = await tx.interviewer.update({ where: { id }, data: profile });
     if (user) {
@@ -321,9 +335,11 @@ export async function getMyInterviewer(user: SessionUser) {
   return toInterviewerDTO(r, (await countsFor([r.id])).get(r.id));
 }
 
-export async function updateMyInterviewer(user: SessionUser, patch: z.infer<typeof myInterviewerSchema>, ip?: string | null) {
+export async function updateMyInterviewer(user: SessionUser, patch0: z.infer<typeof myInterviewerSchema>, ip?: string | null) {
   if (!user.interviewerId) throw new ApiError(404, "No interviewer profile is linked to this account.");
   const id = user.interviewerId;
+  const canon = await canonicalExpertise(patch0.skills, patch0.domains);
+  const patch = { ...patch0, ...(canon.skills && { skills: canon.skills }), ...(canon.domains && { domains: canon.domains }) };
   await transaction(async (tx) => {
     const iv = await tx.interviewer.update({ where: { id }, data: patch });
     await audit(tx, user, patch.availability ? "Updated availability" : "Updated interviewer profile", `${iv.name}${patch.availability ? ` · ${patch.availability.length} weekly slots` : ""}`, { ip });

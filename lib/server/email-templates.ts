@@ -148,6 +148,8 @@ export type InterviewEmailInput = {
   reason?: string;
   /** interviewer portal link for the interviewer's copy */
   portalLink?: string;
+  /** internal notes for the interviewer; never shown in the candidate's copy */
+  notes?: string;
 };
 
 export function interviewEmail(i: InterviewEmailInput) {
@@ -171,6 +173,7 @@ export function interviewEmail(i: InterviewEmailInput) {
     ["Where", i.provider === "Onsite" ? "Onsite (office)" : i.provider],
     ...(i.event !== "cancelled" && i.meetingLink ? ([["Meeting link", i.meetingLink]] as Row[]) : []),
     ...(i.event === "cancelled" && i.reason && i.audience === "interviewer" ? ([["Reason", i.reason]] as Row[]) : []),
+    ...(i.event !== "cancelled" && i.notes && i.audience === "interviewer" ? ([["Notes", i.notes]] as Row[]) : []),
   ];
   const button =
     i.event === "cancelled"
@@ -189,6 +192,22 @@ export function interviewEmail(i: InterviewEmailInput) {
     rows,
     button,
     footnote: i.event === "cancelled" ? undefined : i.audience === "candidate" ? "Please join a few minutes early. If you need to change the time, reply to this email." : "Feedback can be submitted in TalentFlow once the interview has started.",
+  };
+  return { subject, text: textOf(o), html: layout(o) };
+}
+
+/* ------------------------------ HR feedback submitted (to the responsible HR) ------------------------------ */
+export type HrFeedbackEmailInput = { recipientName: string; interviewerName: string; candidateName: string; jobTitle: string; round: string; when: string; link: string };
+
+/** Internal notice: tells the responsible HR that feedback is ready. The evaluation itself stays in TalentFlow. */
+export function hrFeedbackSubmittedEmail(i: HrFeedbackEmailInput) {
+  const subject = `Feedback submitted: ${i.candidateName} · ${i.round}`;
+  const o = {
+    subject,
+    greeting: `Hi ${firstName(i.recipientName)},`,
+    paragraphs: [`${i.interviewerName} has submitted the ${i.round} feedback for ${i.candidateName} (${i.jobTitle}). Review it and record the final hiring decision in TalentFlow.`],
+    rows: [["Candidate", i.candidateName], ["Interview", i.when], ["Interviewer", i.interviewerName]] as Row[],
+    button: { label: "Review feedback", href: i.link },
   };
   return { subject, text: textOf(o), html: layout(o) };
 }
