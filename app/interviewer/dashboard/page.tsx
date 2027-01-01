@@ -4,6 +4,7 @@ import Link from "next/link";
 import { CalendarCheck, Clock, FileText, Star, Video } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState, Initials, PageHeader, Panel, StatCard, StatusBadge } from "@/components/ui-kit";
+import { JobApprovalsInbox } from "@/components/job-approval";
 import { useSession } from "@/components/session";
 import { sel, useDb } from "@/lib/mock/store";
 import { conducts } from "@/lib/hr-round";
@@ -46,6 +47,9 @@ export default function InterviewerDashboard() {
           <StatCard key={s.label} label={s.label} value={s.value} icon={s.icon} />
         ))}
       </div>
+      {/* shown only to approvers (permission on, or requests assigned) */}
+      <JobApprovalsInbox className="mt-6" />
+
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <Panel title="Needs your feedback">
           {pending.length ? (

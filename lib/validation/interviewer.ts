@@ -30,6 +30,8 @@ const profile = {
   experienceYears: z.coerce.number().int("Use whole years.").min(0).max(50),
   maxPerWeek: z.coerce.number().int().min(1).max(40).default(5),
   bio: z.string().trim().max(1000).default(""),
+  /** may approve job postings of their department; HR/admin only (not in myInterviewerSchema) */
+  canApproveJobs: z.boolean().optional(),
 };
 
 export const interviewerCreateSchema = z.object({ ...profile, email }).strict();
@@ -53,6 +55,7 @@ export const interviewerUpdateSchema = z
     experienceYears: profile.experienceYears.optional(),
     maxPerWeek: z.coerce.number().int().min(1).max(40).optional(),
     bio: z.string().trim().max(1000).optional(),
+    canApproveJobs: z.boolean().optional(),
     active: z.boolean().optional(),
   })
   .strict()

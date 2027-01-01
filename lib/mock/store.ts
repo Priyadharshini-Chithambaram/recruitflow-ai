@@ -12,6 +12,7 @@ import { api, errorMessage } from "@/lib/api-client";
 import type { CandidateInputDTO, WorkflowSyncDTO } from "@/lib/validation/candidate";
 import type { CancelDTO, DecisionDTO, FeedbackDTO, HrFeedbackDTO, RescheduleDTO, ScheduleDTO } from "@/lib/validation/interview";
 import type { InterviewerCreateDTO, InterviewerUpdateDTO } from "@/lib/validation/interviewer";
+import type { JobApprovalDTO } from "@/lib/validation/job";
 import {
   ASSESSMENT_PASS,
   DEMO_TODAY,
@@ -368,7 +369,8 @@ function setStage(d: DbState, app: Application, stage: Stage, note: string, acto
 /* ------------------------------------------------------------------ */
 /* Jobs                                                                 */
 /* ------------------------------------------------------------------ */
-export type JobInput = Omit<Job, "id" | "createdAt" | "experience">;
+/** What the job form sends; approval fields are managed by the approval workflow. */
+export type JobInput = Omit<Job, "id" | "createdAt" | "experience" | "approvalStatus" | "approverUserId" | "approverName" | "approvalRequestedBy" | "approvalRequestedAt" | "approvalDecidedAt" | "approvalNote" | "createdById">;
 
 export const jobActions = {
   async create(input: JobInput): Promise<Job> {
@@ -408,6 +410,24 @@ export const jobActions = {
     });
     return { ok: true };
   },
+};
+
+/** Job approval workflow (server-side rules in lib/server/services/job-approvals.ts). */
+export type JobApprovalEvent = { action: string; actor: string; approver: string; note: string; at: string };
+export type Approver = { id: string; name: string; email: string; title: string; department: string; pending: number };
+export const jobApprovalActions = {
+  async act(jobId: string, input: JobApprovalDTO): Promise<ActionResult<{ job: Job; emails: { to: string; sent: boolean }[] }>> {
+    try {
+      const out = await api<{ job: Job; emails: { to: string; sent: boolean }[] }>(`/api/jobs/${jobId}/approval`, { body: input });
+      upsertRemote("jobs", out.job);
+      return { ok: true, value: out };
+    } catch (e) {
+      return fail(e);
+    }
+  },
+  approvers: (department: string, jobId?: string) => api<Approver[]>(`/api/jobs/approvers?department=${encodeURIComponent(department)}${jobId ? `&jobId=${encodeURIComponent(jobId)}` : ""}`),
+  history: (jobId: string) => api<JobApprovalEvent[]>(`/api/jobs/${jobId}/approval`),
+  mine: () => api<{ canApprove: boolean; jobs: { job: Job; assignedToMe: boolean; events: JobApprovalEvent[] }[] }>("/api/job-approvals"),
 };
 
 /* ------------------------------------------------------------------ */

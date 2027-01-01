@@ -71,6 +71,11 @@ const tones: Record<string, string> = {
   "On Hold": "bg-warning/10 text-warning border-warning/30",
   Pending: "bg-warning/10 text-warning border-warning/30",
   "Feedback Pending": "bg-warning/10 text-warning border-warning/30",
+  "Pending approval": "bg-warning/10 text-warning border-warning/30",
+  "Changes requested": "bg-warning/10 text-warning border-warning/30",
+  "Approval rejected": "bg-destructive/10 text-destructive border-destructive/25",
+  "Not submitted": "bg-muted text-muted-foreground border-border",
+  Approved: "bg-success/10 text-success border-success/25",
   "Awaiting Feedback": "bg-warning/10 text-warning border-warning/30",
   New: "bg-info/10 text-info border-info/25",
 };

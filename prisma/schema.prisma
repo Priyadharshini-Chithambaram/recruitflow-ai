@@ -47,6 +47,9 @@ model User {
   createdInterviews   Interview[]           @relation("InterviewCreatedBy")
   cancelledInterviews Interview[]           @relation("InterviewCancelledBy")
   activationTokens    UserActivationToken[]
+  approvingJobs      Job[]              @relation("JobApprover")
+  requestedApprovals Job[]              @relation("JobApprovalRequestedBy")
+  jobApprovalEvents  JobApprovalEvent[] @relation("JobApprovalActor")
 }
 
 /// Single-use account activation link (72 h). Only the SHA-256 hash of the emailed token is stored.
@@ -94,13 +97,43 @@ model Job {
   createdBy            User?    @relation("JobCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt            DateTime @default(now()) @db.Timestamptz(3)
   updatedAt            DateTime @updatedAt @db.Timestamptz(3)
+  /// Not submitted | Pending | Approved | Changes requested | Rejected — a job goes Active only when Approved
+  approvalStatus        String    @default("Not submitted")
+  /// the approver HR chose (an interviewer account with job-approval permission in the job's department)
+  approverUserId        String?
+  approver              User?     @relation("JobApprover", fields: [approverUserId], references: [id], onDelete: SetNull)
+  approvalRequestedById String?
+  approvalRequestedBy   User?     @relation("JobApprovalRequestedBy", fields: [approvalRequestedById], references: [id], onDelete: SetNull)
+  approvalRequestedAt   DateTime? @db.Timestamptz(3)
+  approvalDecidedAt     DateTime? @db.Timestamptz(3)
+  /// the approver's (or admin's) comment on the latest decision
+  approvalNote          String    @default("")
 
+  approvalEvents JobApprovalEvent[]
   applications Application[]
   assessments  Assessment[]
   offers       Offer[]
   challenges   Challenge[]
 
   @@index([status])
+  @@index([approverUserId, approvalStatus])
+}
+
+/// Approval history of a job posting (submitted, withdrawn, approved, changes requested, rejected, admin override, reset by edit).
+model JobApprovalEvent {
+  id        String   @id @default(cuid())
+  jobId     String
+  job       Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  action    String
+  actorId   String?
+  actorUser User?    @relation("JobApprovalActor", fields: [actorId], references: [id], onDelete: SetNull)
+  actor     String
+  /// approver the job was sent to (for Submitted)
+  approver  String   @default("")
+  note      String   @default("")
+  at        DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([jobId, at])
 }
 
 model Candidate {
@@ -438,6 +471,8 @@ model Interviewer {
   timezone        String   @default("Asia/Kolkata")
   maxPerWeek      Int      @default(5)
   bio             String   @default("")
+  /// may approve job postings of their department (granted by HR/admin; off by default)
+  canApproveJobs  Boolean  @default(false)
   createdAt       DateTime @default(now()) @db.Timestamptz(3)
   updatedAt       DateTime @updatedAt @db.Timestamptz(3)
 

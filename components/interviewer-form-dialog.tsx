@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { ChevronDown, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field } from "@/components/ui-kit";
 import { CatalogMultiSelect, SearchableSelect } from "@/components/catalog-multi-select";
@@ -50,8 +51,8 @@ function useCatalogue(department: string, enabled: boolean, onLoaded: (c: Interv
   return { data, loading, error };
 }
 
-type Form = { name: string; email: string; department: string; title: string; experienceYears: string; skills: string[]; domains: string[]; phone: string; maxPerWeek: string };
-const blank: Form = { name: "", email: "", department: "", title: "", experienceYears: "", skills: [], domains: [], phone: "", maxPerWeek: "5" };
+type Form = { name: string; email: string; department: string; title: string; experienceYears: string; skills: string[]; domains: string[]; phone: string; maxPerWeek: string; canApproveJobs: boolean };
+const blank: Form = { name: "", email: "", department: "", title: "", experienceYears: "", skills: [], domains: [], phone: "", maxPerWeek: "5", canApproveJobs: false };
 
 const fromInterviewer = (iv: Interviewer): Form => ({
   name: iv.name,
@@ -63,6 +64,7 @@ const fromInterviewer = (iv: Interviewer): Form => ({
   domains: [...iv.domains],
   phone: iv.phone ?? "",
   maxPerWeek: String(iv.maxPerWeek),
+  canApproveJobs: !!iv.canApproveJobs,
 });
 
 
@@ -143,6 +145,7 @@ export function InterviewerFormDialog({ open, onOpenChange, editing }: { open: b
       maxPerWeek: form.maxPerWeek.trim() === "" ? undefined : form.maxPerWeek,
       // the bio is edited on the profile; a new interviewer starts without one
       bio: "",
+      canApproveJobs: form.canApproveJobs,
     });
     if (!parsed.success) {
       const e: Record<string, string> = {};
@@ -159,7 +162,7 @@ export function InterviewerFormDialog({ open, onOpenChange, editing }: { open: b
     setSaving(true);
     const res = editing
       ? // bio isn't on this form, so it's left out and stays as saved
-        await interviewerActions.update(editing.id, { name: v.name, ...(!emailLocked && { email: v.email }), department: v.department, title: v.title, experienceYears: v.experienceYears, skills: v.skills, domains: v.domains, phone: v.phone, maxPerWeek: v.maxPerWeek })
+        await interviewerActions.update(editing.id, { name: v.name, ...(!emailLocked && { email: v.email }), department: v.department, title: v.title, experienceYears: v.experienceYears, skills: v.skills, domains: v.domains, phone: v.phone, maxPerWeek: v.maxPerWeek, canApproveJobs: v.canApproveJobs })
       : await interviewerActions.create(v);
     setSaving(false);
     if (!res.ok) return void toast.error(res.error);
@@ -249,7 +252,7 @@ export function InterviewerFormDialog({ open, onOpenChange, editing }: { open: b
           <section className="rounded-lg border">
             <button type="button" className="flex w-full items-center justify-between px-3 py-2 text-left text-sm font-medium" aria-expanded={advanced} onClick={() => setAdvanced((a) => !a)}>
               <span>
-                Advanced settings <span className="font-normal text-muted-foreground">· phone, weekly interview limit</span>
+                Advanced settings <span className="font-normal text-muted-foreground">· phone, weekly interview limit, job approvals</span>
               </span>
               <ChevronDown className={cn("size-4 transition-transform", advanced && "rotate-180")} />
             </button>
@@ -261,6 +264,15 @@ export function InterviewerFormDialog({ open, onOpenChange, editing }: { open: b
                 <Field label="Max interviews per week" error={errors.maxPerWeek}>
                   <Input type="number" inputMode="numeric" min={1} max={40} value={form.maxPerWeek} onChange={(e) => set("maxPerWeek", e.target.value)} />
                 </Field>
+                <div className="flex items-start gap-2 sm:col-span-2">
+                  <Checkbox id="can-approve-jobs" checked={form.canApproveJobs} onCheckedChange={(c) => set("canApproveJobs", c === true)} className="mt-0.5" />
+                  <label htmlFor="can-approve-jobs" className="text-sm">
+                    <span className="font-medium">Can approve jobs</span>
+                    <span className="block text-xs text-muted-foreground">
+                      HR can send {form.department ? `${form.department} ` : ""}job postings to this person for approval. Jobs go live only after approval.
+                    </span>
+                  </label>
+                </div>
               </div>
             )}
           </section>

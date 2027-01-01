@@ -211,3 +211,35 @@ export function hrFeedbackSubmittedEmail(i: HrFeedbackEmailInput) {
   };
   return { subject, text: textOf(o), html: layout(o) };
 }
+
+/* ------------------------------ job approval ------------------------------ */
+export type JobApprovalEmailInput = {
+  recipientName: string;
+  jobTitle: string;
+  department: string;
+  actorName: string;
+  event: "requested" | "withdrawn" | "approved" | "changes_requested" | "rejected" | "override";
+  note?: string;
+  link: string;
+};
+
+/** Approval request (to the approver) and its outcome (to the HR who asked). */
+export function jobApprovalEmail(i: JobApprovalEmailInput) {
+  const t = `${i.jobTitle} (${i.department})`;
+  const copy = {
+    requested: { subject: `Approval needed: ${i.jobTitle}`, text: `${i.actorName} asks you to review the job posting ${t}. It goes live only after you approve it.`, button: "Review job" },
+    withdrawn: { subject: `Approval request withdrawn: ${i.jobTitle}`, text: `${i.actorName} withdrew the approval request for ${t}. No action is needed.`, button: "Open my approvals" },
+    approved: { subject: `Job approved: ${i.jobTitle}`, text: `${i.actorName} approved ${t}. The job is now active.`, button: "Open job" },
+    changes_requested: { subject: `Changes requested: ${i.jobTitle}`, text: `${i.actorName} asked for changes to ${t}. Update the job and submit it for approval again.`, button: "Open job" },
+    rejected: { subject: `Job not approved: ${i.jobTitle}`, text: `${i.actorName} did not approve ${t}. It stays a draft.`, button: "Open job" },
+    override: { subject: `Job approved by admin: ${i.jobTitle}`, text: `${i.actorName} (admin) approved ${t} without the assigned approver. The job is now active.`, button: "Open job" },
+  }[i.event];
+  const o = {
+    subject: copy.subject,
+    greeting: `Hi ${firstName(i.recipientName)},`,
+    paragraphs: [copy.text],
+    rows: (i.note ? [["Comment", i.note]] : []) as Row[],
+    button: { label: copy.button, href: i.link },
+  };
+  return { subject: o.subject, text: textOf(o), html: layout(o) };
+}

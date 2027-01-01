@@ -211,6 +211,7 @@ export default function InterviewersPage() {
                       <StatusBadge value={status} />
                     </div>
                     <p className="text-xs text-muted-foreground truncate">
+                      {p.canApproveJobs && <span className="mr-1 rounded bg-success/10 px-1.5 py-0.5 text-[10px] font-medium text-success">Approves jobs</span>}
                       {p.title} · {p.experienceYears}y exp
                     </p>
                     <p className="text-[11px] text-muted-foreground flex items-center gap-1 mt-0.5">

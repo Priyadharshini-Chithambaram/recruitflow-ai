@@ -4,10 +4,11 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api-client";
-import { Archive, Copy, Eye, MoreHorizontal, Pencil, Plus, Power, PowerOff, Search, Trash2 } from "lucide-react";
+import { Archive, Copy, Eye, MoreHorizontal, Pencil, Plus, Power, PowerOff, Search, Trash2, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { approvalLabel } from "@/components/job-approval";
 import { ConfirmDialog, EmptyState, FilterSelect, opts, PageHeader, Pager, StatusBadge, usePaged } from "@/components/ui-kit";
 import { jobActions, useDb } from "@/lib/mock/store";
 import type { Job } from "@/lib/mock/types";
@@ -59,9 +60,16 @@ export default function JobsPage() {
           <DropdownMenuItem onClick={() => jobActions.setStatus(j.id, "Closed").then(() => toast(`${j.title} deactivated`), (e) => toast.error(errorMessage(e)))}>
             <PowerOff className="size-4" /> Deactivate (close)
           </DropdownMenuItem>
-        ) : (
+        ) : j.approvalStatus === "Approved" ? (
           <DropdownMenuItem onClick={() => jobActions.setStatus(j.id, "Active").then(() => toast.success(`${j.title} activated`), (e) => toast.error(errorMessage(e)))}>
             <Power className="size-4" /> Activate
+          </DropdownMenuItem>
+        ) : (
+          // a job goes live only after approval: submit it from the job page
+          <DropdownMenuItem asChild>
+            <Link href={`/hr/jobs/${j.id}`}>
+              <Send className="size-4" /> {j.approvalStatus === "Pending" ? "View approval" : "Submit for approval"}
+            </Link>
           </DropdownMenuItem>
         )}
         <DropdownMenuItem
@@ -153,7 +161,10 @@ export default function JobsPage() {
                         {count(j.id)} <span className="text-xs text-muted-foreground">({active(j.id)} active)</span>
                       </td>
                       <td className="px-4 py-3">
-                        <StatusBadge value={j.status} />
+                        <div className="flex flex-wrap gap-1">
+                          <StatusBadge value={j.status} />
+                          {j.approvalStatus !== "Approved" && <StatusBadge value={approvalLabel(j.approvalStatus)} />}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-muted-foreground">{j.createdAt}</td>
                       <td className="px-2 py-3 text-right">
@@ -181,7 +192,10 @@ export default function JobsPage() {
                   <Actions j={j} />
                 </div>
                 <div className="mt-3 flex items-center justify-between">
-                  <StatusBadge value={j.status} />
+                  <span className="flex flex-wrap gap-1">
+                    <StatusBadge value={j.status} />
+                    {j.approvalStatus !== "Approved" && <StatusBadge value={approvalLabel(j.approvalStatus)} />}
+                  </span>
                   <span className="text-xs text-muted-foreground">{count(j.id)} applicants</span>
                 </div>
               </div>

@@ -53,6 +53,7 @@ export function toInterviewerDTO(r: IvRow, counts?: Counts): InterviewerDTO {
     availability: r.availability,
     maxPerWeek: r.maxPerWeek,
     bio: r.bio,
+    canApproveJobs: r.canApproveJobs,
     accountStatus: accountStatusOf(r.user),
     activatedAt: r.user?.activatedAt ? stamp(r.user.activatedAt) : null,
     lastLoginAt: r.user?.lastLoginAt ? stamp(r.user.lastLoginAt) : null,
@@ -175,7 +176,7 @@ export async function createInterviewer(actor: SessionUser, raw: InterviewerCrea
   const { created, token } = await transaction(async (tx) => {
     await assertEmailFree(tx, input.email);
     const iv = await tx.interviewer.create({
-      data: { name: input.name, email: input.email, phone: input.phone, title: input.title, department: input.department, skills: input.skills, domains: input.domains, experienceYears: input.experienceYears, maxPerWeek: input.maxPerWeek, bio: input.bio, availability: [] },
+      data: { name: input.name, email: input.email, phone: input.phone, title: input.title, department: input.department, skills: input.skills, domains: input.domains, experienceYears: input.experienceYears, maxPerWeek: input.maxPerWeek, bio: input.bio, canApproveJobs: input.canApproveJobs ?? false, availability: [] },
     });
     // The login account stays inactive (and has no password) until the invitee activates it.
     const user = await tx.user.create({ data: { email: input.email, name: input.name, title: input.title, role: "interviewer", passwordHash: null, active: false, interviewerId: iv.id } });
@@ -338,8 +339,10 @@ export async function getMyInterviewer(user: SessionUser) {
 export async function updateMyInterviewer(user: SessionUser, patch0: z.infer<typeof myInterviewerSchema>, ip?: string | null) {
   if (!user.interviewerId) throw new ApiError(404, "No interviewer profile is linked to this account.");
   const id = user.interviewerId;
-  const canon = await canonicalExpertise(patch0.skills, patch0.domains);
-  const patch = { ...patch0, ...(canon.skills && { skills: canon.skills }), ...(canon.domains && { domains: canon.domains }) };
+  // only what an interviewer may change about themselves (never e.g. the job-approval permission)
+  const { skills, domains, bio, maxPerWeek, availability } = patch0;
+  const canon = await canonicalExpertise(skills, domains);
+  const patch = Object.fromEntries(Object.entries({ skills: canon.skills, domains: canon.domains, bio, maxPerWeek, availability }).filter(([, v]) => v !== undefined)) as typeof patch0;
   await transaction(async (tx) => {
     const iv = await tx.interviewer.update({ where: { id }, data: patch });
     await audit(tx, user, patch.availability ? "Updated availability" : "Updated interviewer profile", `${iv.name}${patch.availability ? ` · ${patch.availability.length} weekly slots` : ""}`, { ip });

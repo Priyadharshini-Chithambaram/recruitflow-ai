@@ -63,7 +63,17 @@ export interface Job {
   /** custom question count per category (Coding = number of coding challenges) */
   assessmentCounts?: Partial<Record<AssessmentCategory, number>>;
   workflow: StageCfg[];
+  /** a job goes Active only when Approved */
+  approvalStatus: JobApprovalStatus;
+  approverUserId?: string | null;
+  approverName?: string | null;
+  approvalRequestedBy?: string | null;
+  approvalRequestedAt?: string | null;
+  approvalDecidedAt?: string | null;
+  approvalNote?: string;
+  createdById?: string | null;
 }
+export type JobApprovalStatus = "Not submitted" | "Pending" | "Approved" | "Changes requested" | "Rejected";
 
 export interface WorkItem {
   company: string;
@@ -341,6 +351,8 @@ export interface Interviewer {
   availability: string[];
   maxPerWeek: number;
   bio: string;
+  /** may approve job postings of their department */
+  canApproveJobs?: boolean;
   /* Server-provided account details (HR views). */
   phone?: string;
   accountStatus?: InterviewerAccountStatus;
