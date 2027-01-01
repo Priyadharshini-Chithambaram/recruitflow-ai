@@ -57,7 +57,7 @@ export default function InterviewerProfilePage() {
           </div>
           <p className="text-xs text-muted-foreground">Domains: {p.domains.join(", ")}</p>
           <Field label="Max interviews per week">
-            <Input type="number" min={1} max={20} value={max} onChange={(e) => setMax(e.target.value)} className="w-32" />
+            <Input type="number" min={1} max={40} value={max} onChange={(e) => setMax(e.target.value)} className="w-32" />
           </Field>
           <Field label="Bio">
             <Textarea rows={3} value={bio} onChange={(e) => setBio(e.target.value)} />
@@ -68,11 +68,12 @@ export default function InterviewerProfilePage() {
             </Button>
             <Button
               disabled={!dirty}
-              onClick={() => {
+              onClick={async () => {
                 if (!skills.length) return toast.error("Add at least one skill");
-                if (!(Number(max) >= 1 && Number(max) <= 20)) return toast.error("Max per week must be 1–20");
-                interviewerActions.updateProfile(me, { skills, bio: bio.trim(), maxPerWeek: Number(max) });
-                toast.success("Profile updated");
+                if (!(Number.isInteger(Number(max)) && Number(max) >= 1 && Number(max) <= 40)) return toast.error("Max per week must be a whole number from 1 to 40");
+                const r = await interviewerActions.updateProfile(me, { skills, bio: bio.trim(), maxPerWeek: Number(max) });
+                if (r.ok) toast.success("Profile updated");
+                else toast.error(r.error);
               }}
             >
               Save profile

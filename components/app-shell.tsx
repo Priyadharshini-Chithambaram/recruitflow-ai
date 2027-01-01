@@ -82,7 +82,6 @@ const nav: Record<Role, Group[]> = {
     },
     {
       title: "Interviews",
-      hidden: DEMO_HIDE_POST_ASSESSMENT,
       items: [
         { label: "Interview Calendar", slug: "calendar", icon: Calendar },
         { label: "Interviewers", slug: "interviewers", icon: UserCheck },

@@ -25,7 +25,7 @@ export default function CalendarPage() {
           </>
         }
       />
-      <InterviewCalendar canManage detailHref={(i) => `/hr/candidates/${i.candidateId}?app=${i.applicationId}`} />
+      <InterviewCalendar canManage detailHref={(i) => `/hr/interviews/${i.id}`} />
       {kind && <ScheduleInterviewDialog open={!!kind} onOpenChange={(o) => !o && setKind(null)} kind={kind} />}
     </>
   );

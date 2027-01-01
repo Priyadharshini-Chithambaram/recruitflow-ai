@@ -59,10 +59,10 @@ export default function DecisionsPage() {
   const techFb = ivs.filter((i) => i.kind === "Technical").map((i) => sel.feedbackFor(db, i.id)).filter(Boolean);
   const hrIv = ivs.find((i) => i.kind === "HR" && i.status !== "Cancelled");
   const result = app ? sel.resultFor(db, app.id) : undefined;
-  const hrDone = hrIv && (hrIv.status === "Completed" || hrIv.date <= DEMO_TODAY);
+  const hrDone = hrIv && (hrIv.status === "Completed" || (hrIv.startsAt ? Date.parse(hrIv.startsAt) <= Date.now() : hrIv.date <= DEMO_TODAY));
   const locked = !app || app.stage !== "HR Round" || Boolean(app.decision);
 
-  const saveEval = () => {
+  const saveEval = async () => {
     if (!app) return;
     const e: Record<string, string> = {};
     if (!f.communication) e.communication = "Rate communication";
@@ -73,7 +73,8 @@ export default function DecisionsPage() {
     if (f.notes.trim().length < 10) e.notes = "At least 10 characters";
     setErrors(e);
     if (Object.keys(e).length) return toast.error("Complete the required fields");
-    applicationActions.submitHrEvaluation(app.id, { ...f, interviewId: hrIv?.id, joiningAvailability: f.joiningAvailability.trim(), noticePeriod: f.noticePeriod.trim(), currentCtc: f.currentCtc.trim(), expectedCtc: f.expectedCtc.trim(), notes: f.notes.trim() });
+    const r = await applicationActions.submitHrEvaluation(app.id, { ...f, interviewId: hrIv?.id, joiningAvailability: f.joiningAvailability.trim(), noticePeriod: f.noticePeriod.trim(), currentCtc: f.currentCtc.trim(), expectedCtc: f.expectedCtc.trim(), notes: f.notes.trim() });
+    if (!r.ok) return toast.error(r.error);
     toast.success("HR interview evaluation saved");
   };
 

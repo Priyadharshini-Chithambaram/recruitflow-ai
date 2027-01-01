@@ -2,6 +2,8 @@ import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } f
 
 /** 32 bytes of CSPRNG output, URL-safe. Only its hash is ever stored for lookup. */
 export const newInviteToken = () => `tf_${randomBytes(32).toString("base64url")}`;
+/** Account activation link token (interviewers invited by HR). Only its hash is stored. */
+export const newActivationToken = () => `act_${randomBytes(32).toString("base64url")}`;
 export const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 export const tokenHint = (token: string) => `${token.slice(0, 7)}…`;
 

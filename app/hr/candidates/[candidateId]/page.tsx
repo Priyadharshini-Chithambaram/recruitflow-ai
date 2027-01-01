@@ -866,7 +866,11 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
                                 {i.rescheduledFrom && ` · rescheduled from ${i.rescheduledFrom}`}
                                 {i.cancelReason && ` · ${i.cancelReason}`}
                               </p>
-                              {i.meetingLink && i.status === "Scheduled" && <p className="font-mono text-[11px] text-muted-foreground">{i.meetingLink} (mock)</p>}
+                              {i.meetingLink && i.status === "Scheduled" && (
+                                <a href={i.meetingLink} target="_blank" rel="noopener noreferrer" className="block font-mono text-[11px] text-primary hover:underline">
+                                  {i.meetingLink}
+                                </a>
+                              )}
                             </div>
                             <div className="flex items-center gap-2">
                               <StatusBadge value={i.status} />

@@ -4,19 +4,21 @@ import { ResumeDownloadButton } from "@/components/resume-download-button";
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { AlertTriangle, ArrowLeft, CheckCircle2, Link2, Loader2, Lock, Pencil, Play, Star, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, Loader2, Lock, Play, Star, Video, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { EmptyState, FilterSelect, Initials, MatchScore, Panel, ScorePill, SimBadge, StatusBadge } from "@/components/ui-kit";
+import { EmptyState, FilterSelect, Initials, MatchScore, Panel, ScorePill, StatusBadge } from "@/components/ui-kit";
 import { useInterviewerId } from "@/components/session";
-import { canEditFeedback, feedbackActions, sel, useDb } from "@/lib/mock/store";
-import { DEMO_TODAY, SKILL_CONFIDENCE_THRESHOLD, simulateCodeEvaluation, validateSkills } from "@/lib/mock/logic";
+import { feedbackActions, sel, useDb } from "@/lib/mock/store";
+import { SKILL_CONFIDENCE_THRESHOLD, simulateCodeEvaluation, validateSkills } from "@/lib/mock/logic";
 import type { Recommendation } from "@/lib/mock/types";
+import { SCHEDULING_TZ_LABEL } from "@/lib/scheduling";
+import { RECOMMENDATIONS, SCORECARD_CRITERIA } from "@/lib/validation/interview";
 import { cn } from "@/lib/utils";
 
-const criteria = ["Technical knowledge", "Problem solving", "Coding ability", "Communication"];
-const recs: Recommendation[] = ["Strong Hire", "Hire", "No Hire", "Strong No Hire"];
+const criteria = SCORECARD_CRITERIA;
+const recs: readonly Recommendation[] = RECOMMENDATIONS;
 
 export default function InterviewWorkspacePage({ params }: { params: Promise<{ interviewId: string }> }) {
   const { interviewId } = use(params);
@@ -40,17 +42,14 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
   const [strengths, setStrengths] = useState("");
   const [weaknesses, setWeaknesses] = useState("");
   const [notes, setNotes] = useState("");
-  const [editing, setEditing] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
-
+  const [saving, setSaving] = useState(false);
+  // Re-evaluate "has the interview started?" every 30 s so the scorecard opens on time.
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!existing) return;
-    setRatings(Object.fromEntries(existing.ratings.map((r) => [r.skill, r.score])));
-    setRec(existing.recommendation);
-    setStrengths(existing.strengths);
-    setWeaknesses(existing.weaknesses);
-    setNotes(existing.notes);
-  }, [existing?.id, editing]); // eslint-disable-line react-hooks/exhaustive-deps
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
 
   if (!iv) return <EmptyState text="Interview not found." />;
   if (iv.interviewerId !== me)
@@ -65,9 +64,11 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
       />
     );
 
-  const editable = existing ? canEditFeedback(db, existing) : false;
-  const showForm = iv.status !== "Cancelled" && (!existing || editing);
-  const future = iv.date > DEMO_TODAY;
+  const showForm = iv.status !== "Cancelled" && !existing;
+  const startsAtMs = iv.startsAt ? Date.parse(iv.startsAt) : NaN;
+  const future = Number.isFinite(startsAtMs) ? startsAtMs > now : false;
+  const endsAtMs = iv.endsAt ? Date.parse(iv.endsAt) : NaN;
+  const joinable = iv.status === "Scheduled" && !!iv.meetingLink && iv.provider !== "Onsite" && (!Number.isFinite(endsAtMs) || endsAtMs > now);
 
   const run = () => {
     if (!ch) return;
@@ -79,7 +80,7 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
     }, 800);
   };
 
-  const submit = () => {
+  const submit = async () => {
     const e: Record<string, string> = {};
     if (criteria.some((s) => !ratings[s])) e.ratings = "Rate all four criteria";
     if (!rec) e.rec = "Choose a recommendation";
@@ -88,10 +89,11 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
     if (notes.trim().length < 20) e.notes = "At least 20 characters of notes";
     setErrors(e);
     if (Object.keys(e).length) return toast.error("Complete the scorecard");
-    const r = feedbackActions.submit(iv.id, { ratings: criteria.map((s) => ({ skill: s, score: ratings[s] ?? 0 })), recommendation: rec as Recommendation, strengths: strengths.trim(), weaknesses: weaknesses.trim(), notes: notes.trim() });
+    setSaving(true);
+    const r = await feedbackActions.submit(iv.id, { ratings: criteria.map((s) => ({ skill: s, score: ratings[s] ?? 0 })), recommendation: rec as Recommendation, strengths: strengths.trim(), weaknesses: weaknesses.trim(), notes: notes.trim() });
+    setSaving(false);
     if (!r.ok) return toast.error(r.error);
-    toast.success(existing ? "Feedback updated" : rec === "Hire" || rec === "Strong Hire" ? "Feedback submitted — candidate moves to the HR round" : "Feedback submitted — HR will review");
-    setEditing(false);
+    toast.success(r.value.transition === "HR Round" ? "Feedback submitted. The candidate moves to the HR round." : r.value.transition === "On Hold" ? "Feedback submitted. The candidate is on hold for HR review." : "Feedback submitted.");
   };
 
   return (
@@ -104,14 +106,16 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
         <div className="flex-1">
           <h1 className="text-xl font-semibold tracking-tight">{c?.name}</h1>
           <p className="text-sm text-muted-foreground">
-            {iv.round} · {job?.title} · {iv.date} at {iv.time} ({iv.duration}m) · {iv.provider}
+            {iv.round} · {job?.title} · {iv.date} at {iv.time} {SCHEDULING_TZ_LABEL} ({iv.duration}m) · {iv.provider}
           </p>
-          {iv.meetingLink && iv.status === "Scheduled" && iv.provider !== "Onsite" && (
-            <p className="mt-1 flex items-center gap-1 font-mono text-xs text-muted-foreground">
-              <Link2 className="size-3" /> {iv.meetingLink} <SimBadge label="Mock link" />
-            </p>
-          )}
         </div>
+        {joinable && (
+          <Button asChild>
+            <a href={iv.meetingLink} target="_blank" rel="noopener noreferrer">
+              <Video className="size-4" /> Join {iv.provider} <ExternalLink className="size-3.5" />
+            </a>
+          </Button>
+        )}
         <StatusBadge value={iv.status === "Scheduled" ? iv.feedback : iv.status} />
       </div>
 
@@ -130,7 +134,7 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
             <TabsTrigger value="profile">Candidate</TabsTrigger>
             <TabsTrigger value="resume">Resume</TabsTrigger>
             <TabsTrigger value="assessment">Assessment</TabsTrigger>
-            <TabsTrigger value="code">Coding pad</TabsTrigger>
+            {/* <TabsTrigger value="code">Coding pad</TabsTrigger> */}
           </TabsList>
           <TabsContent value="profile">
             <Panel>
@@ -256,16 +260,10 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
         <Panel
           title="Technical feedback scorecard"
           action={
-            existing && !editing ? (
-              editable ? (
-                <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
-                  <Pencil className="size-4" /> Edit
-                </Button>
-              ) : (
-                <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <Lock className="size-3.5" /> Locked after final decision
-                </span>
-              )
+            existing ? (
+              <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                <Lock className="size-3.5" /> Submitted, can&apos;t be edited
+              </span>
             ) : undefined
           }
         >
@@ -291,13 +289,12 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
                 <b className="text-destructive">Weaknesses:</b> {existing.weaknesses}
               </p>
               <p className="text-muted-foreground">{existing.notes}</p>
-              <p className="text-[11px] text-muted-foreground">
-                Submitted {existing.submittedAt}
-                {existing.updatedAt && ` · edited ${existing.updatedAt}`}
-              </p>
+              <p className="text-[11px] text-muted-foreground">Submitted {existing.submittedAt}</p>
             </div>
           ) : future ? (
-            <p className="text-sm text-muted-foreground">The scorecard opens once the interview has taken place ({iv.date}).</p>
+            <p className="text-sm text-muted-foreground">
+              The scorecard opens when the interview starts ({iv.date} at {iv.time} {SCHEDULING_TZ_LABEL}).
+            </p>
           ) : (
             <div className="space-y-5">
               {criteria.map((s) => (
@@ -340,16 +337,10 @@ export default function InterviewWorkspacePage({ params }: { params: Promise<{ i
                 {errors.rec && <p className="mt-1 text-xs text-destructive">{errors.rec}</p>}
                 <p className="mt-1 text-[11px] text-muted-foreground">Hire / Strong Hire moves the candidate to the HR round automatically.</p>
               </div>
-              <div className="flex gap-2">
-                {editing && (
-                  <Button variant="outline" onClick={() => setEditing(false)}>
-                    Cancel
-                  </Button>
-                )}
-                <Button className="flex-1" onClick={submit}>
-                  {existing ? "Save changes" : "Submit feedback"}
-                </Button>
-              </div>
+              <p className="text-[11px] text-muted-foreground">Feedback can be submitted once and can&apos;t be changed afterwards.</p>
+              <Button className="w-full" onClick={submit} disabled={saving}>
+                {saving && <Loader2 className="size-4 animate-spin" />} Submit feedback
+              </Button>
             </div>
           )}
         </Panel>

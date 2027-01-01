@@ -10,14 +10,14 @@ import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api-client";
 import type { CandidateInputDTO, WorkflowSyncDTO } from "@/lib/validation/candidate";
+import type { CancelDTO, FeedbackDTO, RescheduleDTO, ScheduleDTO } from "@/lib/validation/interview";
+import type { InterviewerCreateDTO, InterviewerUpdateDTO } from "@/lib/validation/interviewer";
 import {
   ASSESSMENT_PASS,
   DEMO_TODAY,
   SCREENING_THRESHOLD,
   addDaysISO,
-  findConflict,
   hash,
-  mockMeetingLink,
   nowStamp,
   screenCandidate,
   simulateCodeEvaluation,
@@ -42,10 +42,8 @@ import type {
   Interview,
   Interviewer,
   Job,
-  MeetingProvider,
   Offer,
   Question,
-  Recommendation,
   ResumeInfo,
   Stage,
 } from "./types";
@@ -64,7 +62,7 @@ const STORAGE_KEY = "tf-mock-db";
  * optimistically and queued in a small outbox that is sent to /api/applications/:id/workflow,
  * where the server checks each transition. A rejected change is rolled back by refetching.
  */
-const REMOTE_KEYS = ["jobs", "candidates", "applications", "assessments", "questions", "challenges", "invitations", "results"] as const;
+const REMOTE_KEYS = ["jobs", "candidates", "applications", "assessments", "questions", "challenges", "invitations", "results", "interviewers", "interviews", "feedbacks"] as const;
 type RemoteKey = (typeof REMOTE_KEYS)[number];
 const remote: Partial<Pick<DbState, RemoteKey>> = {};
 let remoteReady = false;
@@ -123,13 +121,20 @@ function persist() {
 
 type Workspace = { candidates: Candidate[]; applications: Application[] };
 type AssessmentWorkspace = { assessments: Assessment[]; questions: Question[]; challenges: Challenge[]; invitations: Invitation[]; results: AssessmentResult[] };
+type InterviewWorkspace = { interviewers: Interviewer[]; interviews: Interview[]; feedbacks: Feedback[] };
 
 async function fetchRemote() {
-  const [jobs, ws, aw] = await Promise.all([api<Job[]>("/api/jobs"), api<Workspace>("/api/candidates/workspace"), api<AssessmentWorkspace>("/api/assessments/workspace")]);
+  const [jobs, ws, aw, iw] = await Promise.all([
+    api<Job[]>("/api/jobs"),
+    api<Workspace>("/api/candidates/workspace"),
+    api<AssessmentWorkspace>("/api/assessments/workspace"),
+    api<InterviewWorkspace>("/api/interviews/workspace"),
+  ]);
   remote.jobs = jobs;
   remote.candidates = ws.candidates;
   remote.applications = ws.applications;
   setAssessmentWorkspace(aw);
+  setInterviewWorkspace(iw);
   remoteReady = true;
   load();
   persist();
@@ -157,6 +162,19 @@ function setAssessmentWorkspace(aw: AssessmentWorkspace) {
   remote.questions = aw.questions;
   remote.invitations = aw.invitations;
   remote.results = aw.results;
+}
+
+function setInterviewWorkspace(iw: InterviewWorkspace) {
+  remote.interviewers = iw.interviewers;
+  remote.interviews = iw.interviews;
+  remote.feedbacks = iw.feedbacks;
+}
+
+/** Re-read interviewers, interviews and feedback after a server mutation. */
+export async function refreshInterviews() {
+  setInterviewWorkspace(await api<InterviewWorkspace>("/api/interviews/workspace"));
+  persist();
+  remerge();
 }
 
 /** Re-read assessments, questions, challenges, invitations and results after a server mutation. */
@@ -492,13 +510,11 @@ export const candidateActions = {
       return fail(e);
     }
     removeRemote("candidates", id);
-    await refreshCandidates().catch(() => undefined);
+    await Promise.all([refreshCandidates(), refreshInterviews()]).catch(() => undefined);
     // clean records of not-yet-migrated modules held in this browser
     commit((d) => {
       d.invitations = d.invitations.filter((i) => i.candidateId !== id);
       d.results = d.results.filter((r) => r.candidateId !== id);
-      d.interviews = d.interviews.filter((i) => i.candidateId !== id);
-      d.feedbacks = d.feedbacks.filter((f) => f.candidateId !== id);
       d.offers = d.offers.filter((o) => o.candidateId !== id);
     });
     return { ok: true, value: undefined };
@@ -565,18 +581,23 @@ export const applicationActions = {
       log(d, HR_NAME, "Put on hold", cName(d, app.candidateId), { candidateId: app.candidateId, applicationId });
     });
   },
-  submitHrEvaluation(applicationId: string, ev: Omit<HrEvaluation, "submittedAt" | "by">) {
+  async submitHrEvaluation(applicationId: string, ev: Omit<HrEvaluation, "submittedAt" | "by">): Promise<ActionResult> {
+    // The HR interview itself is server-owned: close it first so the evaluation never points at an open interview.
+    if (ev.interviewId) {
+      const iv = getState().interviews.find((i) => i.id === ev.interviewId);
+      if (iv?.status === "Scheduled") {
+        const r = await interviewActions.completeHr(ev.interviewId);
+        if (!r.ok) return r;
+      }
+    }
     commit((d) => {
       const app = d.applications.find((a) => a.id === applicationId);
       if (!app) return;
       app.hrEvaluation = { ...ev, submittedAt: nowStamp(), by: HR_NAME };
-      if (ev.interviewId) {
-        const iv = d.interviews.find((i) => i.id === ev.interviewId);
-        if (iv) Object.assign(iv, { status: "Completed", feedback: "Submitted" });
-      }
       app.history.push({ at: nowStamp(), stage: app.stage, note: "HR interview evaluation recorded", actor: HR_NAME });
       log(d, HR_NAME, "Submitted HR interview", cName(d, app.candidateId), { candidateId: app.candidateId, applicationId });
     });
+    return { ok: true, value: undefined };
   },
   finalDecision(applicationId: string, outcome: "Selected" | "Rejected", notes: string) {
     commit((d) => {
@@ -737,144 +758,76 @@ export const assessmentActions = {
 /* The candidate portal talks to /api/portal/* directly (token-authenticated); nothing runs in this store. */
 
 /* ------------------------------------------------------------------ */
-/* Interviews & feedback                                                */
+/* Interviews & feedback (PostgreSQL: /api/interviews)                  */
 /* ------------------------------------------------------------------ */
-export interface ScheduleInput {
-  applicationId: string;
-  kind: "Technical" | "HR";
-  interviewerId: string;
-  round: string;
-  date: string;
-  time: string;
-  duration: number;
-  provider: MeetingProvider;
-  recommendationScore?: number;
+export type MailOutcome = { sent: true } | { sent: false; error: string };
+export type InterviewEmails = { candidate: MailOutcome; interviewer: MailOutcome; previousInterviewer?: MailOutcome };
+type InterviewMutation = { interview: Interview; emails: InterviewEmails; warning?: string };
+
+/** Human summary of the confirmation emails, for toasts. */
+export function emailSummary(e: InterviewEmails | undefined): { ok: boolean; text: string } {
+  if (!e) return { ok: true, text: "" };
+  const failed = [!e.candidate.sent && "candidate", !e.interviewer.sent && "interviewer", e.previousInterviewer && !e.previousInterviewer.sent && "previous interviewer"].filter(Boolean);
+  return failed.length ? { ok: false, text: `Saved, but the email to the ${failed.join(" and ")} couldn't be sent.` } : { ok: true, text: "Candidate and interviewer emailed." };
+}
+
+async function afterInterviewChange() {
+  await Promise.all([refreshInterviews(), refreshCandidates()]);
 }
 
 export const interviewActions = {
-  schedule(input: ScheduleInput): { ok: boolean; error?: string; interview?: Interview } {
-    return commit((d) => {
-      const app = d.applications.find((a) => a.id === input.applicationId);
-      if (!app) return { ok: false, error: "Application not found." };
-      if (input.kind === "Technical" && !["Technical"].includes(app.stage)) return { ok: false, error: `Technical interviews can be scheduled once the assessment is passed (current stage: ${app.stage}).` };
-      if (input.kind === "HR" && app.stage !== "HR Round") return { ok: false, error: `HR interviews are scheduled in the HR Round (current stage: ${app.stage}).` };
-      if (input.date < DEMO_TODAY) return { ok: false, error: "Interview date cannot be in the past." };
-      const clash = findConflict(d.interviews, input.interviewerId, input.date, input.time, input.duration);
-      if (clash) return { ok: false, error: `Conflict: ${clash.interviewer} already has ${cName(d, clash.candidateId)} at ${clash.time} on ${clash.date}.` };
-      const candClash = d.interviews.find((i) => i.candidateId === app.candidateId && i.status === "Scheduled" && i.date === input.date && i.time === input.time);
-      if (candClash) return { ok: false, error: "The candidate already has an interview at that time." };
-      const id = nextId(d, "I", "I-");
-      const person = input.interviewerId === "HR-1" ? HR_NAME : (d.interviewers.find((x) => x.id === input.interviewerId)?.name ?? "");
-      const iv: Interview = {
-        id,
-        applicationId: app.id,
-        candidateId: app.candidateId,
-        interviewerId: input.interviewerId,
-        interviewer: person,
-        kind: input.kind,
-        round: input.round,
-        date: input.date,
-        time: input.time,
-        duration: input.duration,
-        mode: input.provider === "Onsite" ? "Onsite" : "Video",
-        provider: input.provider,
-        meetingLink: mockMeetingLink(input.provider, id + input.date + input.time),
-        status: "Scheduled",
-        feedback: "Pending",
-        recommendationScore: input.recommendationScore,
-        createdAt: nowStamp(),
-      };
-      d.interviews.push(iv);
-      app.history.push({ at: nowStamp(), stage: app.stage, note: `${input.round} scheduled with ${person} on ${input.date} ${input.time}`, actor: HR_NAME });
-      if (app.status === "On Hold") app.status = "In Progress";
-      syncCandidate(d, app.candidateId);
-      const name = cName(d, app.candidateId);
-      notify(d, { audience: "hr", kind: "interview_scheduled", title: "Interview scheduled", body: `${name} · ${input.round} with ${person} on ${input.date} at ${input.time} (${input.provider}).`, type: "info", link: `/hr/calendar` });
-      if (input.interviewerId !== "HR-1")
-        notify(d, { audience: input.interviewerId, kind: "interview_scheduled", title: "New interview assigned", body: `${name} · ${input.round} on ${input.date} at ${input.time} (${input.provider}).`, type: "info", link: `/interviewer/interviews/${id}` });
-      log(d, HR_NAME, "Scheduled interview", `${name} · ${input.round} with ${person}`, { candidateId: app.candidateId, applicationId: app.id });
-      return { ok: true, interview: iv };
-    });
+  async schedule(input: ScheduleDTO): Promise<ActionResult<InterviewMutation>> {
+    try {
+      const out = await api<InterviewMutation>("/api/interviews", { body: input });
+      await afterInterviewChange();
+      return { ok: true, value: out };
+    } catch (e) {
+      return fail(e);
+    }
   },
-  reschedule(id: string, date: string, time: string): { ok: boolean; error?: string } {
-    return commit((d) => {
-      const iv = d.interviews.find((i) => i.id === id);
-      if (!iv) return { ok: false, error: "Interview not found." };
-      if (iv.status !== "Scheduled") return { ok: false, error: "Only scheduled interviews can be rescheduled." };
-      if (date < DEMO_TODAY) return { ok: false, error: "New date cannot be in the past." };
-      const clash = findConflict(d.interviews, iv.interviewerId, date, time, iv.duration, id);
-      if (clash) return { ok: false, error: `Conflict with ${cName(d, clash.candidateId)} at ${clash.time}.` };
-      iv.rescheduledFrom = `${iv.date} ${iv.time}`;
-      iv.date = date;
-      iv.time = time;
-      iv.meetingLink = mockMeetingLink(iv.provider, id + date + time);
-      const name = cName(d, iv.candidateId);
-      notify(d, { audience: "hr", kind: "interview_rescheduled", title: "Interview rescheduled", body: `${name} · ${iv.round} moved to ${date} ${time}.`, type: "info", link: "/hr/calendar" });
-      if (iv.interviewerId !== "HR-1") notify(d, { audience: iv.interviewerId, kind: "interview_rescheduled", title: "Interview rescheduled", body: `${name} · ${iv.round} moved to ${date} ${time}.`, type: "info", link: `/interviewer/interviews/${id}` });
-      log(d, HR_NAME, "Rescheduled interview", `${name} · ${iv.rescheduledFrom} → ${date} ${time}`, { candidateId: iv.candidateId, applicationId: iv.applicationId });
-      return { ok: true };
-    });
+  async reschedule(id: string, input: RescheduleDTO): Promise<ActionResult<InterviewMutation>> {
+    try {
+      const out = await api<InterviewMutation>(`/api/interviews/${id}/reschedule`, { body: input });
+      await afterInterviewChange();
+      return { ok: true, value: out };
+    } catch (e) {
+      return fail(e);
+    }
   },
-  cancel(id: string, reason: string) {
-    commit((d) => {
-      const iv = d.interviews.find((i) => i.id === id);
-      if (!iv || iv.status !== "Scheduled") return;
-      iv.status = "Cancelled";
-      iv.cancelReason = reason;
-      const name = cName(d, iv.candidateId);
-      notify(d, { audience: "hr", kind: "interview_cancelled", title: "Interview cancelled", body: `${name} · ${iv.round} on ${iv.date} was cancelled. ${reason}`, type: "warning", link: "/hr/calendar" });
-      if (iv.interviewerId !== "HR-1") notify(d, { audience: iv.interviewerId, kind: "interview_cancelled", title: "Interview cancelled", body: `${name} · ${iv.round} on ${iv.date} ${iv.time} was cancelled.`, type: "warning" });
-      log(d, HR_NAME, "Cancelled interview", `${name} · ${iv.round} (${reason || "no reason"})`, { candidateId: iv.candidateId, applicationId: iv.applicationId });
-    });
+  /** `canForce` is set when only the provider-side cancellation failed (HR may cancel anyway). */
+  async cancel(id: string, input: CancelDTO): Promise<ActionResult<InterviewMutation> & { canForce?: boolean }> {
+    try {
+      const out = await api<InterviewMutation>(`/api/interviews/${id}/cancel`, { body: input });
+      await afterInterviewChange();
+      return { ok: true, value: out };
+    } catch (e) {
+      const details = (e as { details?: { canForce?: boolean } }).details;
+      return { ...fail(e), canForce: !!details?.canForce };
+    }
+  },
+  async completeHr(id: string): Promise<ActionResult> {
+    try {
+      await api(`/api/interviews/${id}/complete`, { method: "POST" });
+      await refreshInterviews();
+      return { ok: true, value: undefined };
+    } catch (e) {
+      return fail(e);
+    }
   },
 };
 
-export interface FeedbackInput {
-  ratings: { skill: string; score: number }[];
-  recommendation: Recommendation;
-  strengths: string;
-  weaknesses: string;
-  notes: string;
-}
-
-/** Feedback is editable until HR records the final decision. */
-export const canEditFeedback = (d: DbState, f: Feedback) => {
-  const app = d.applications.find((a) => a.id === f.applicationId);
-  return Boolean(app && !app.decision && app.stage !== "Rejected");
-};
+/** Feedback is submitted once and can't be edited afterwards. */
+export const canEditFeedback = (_d: DbState, _f: Feedback) => false;
 
 export const feedbackActions = {
-  submit(interviewId: string, input: FeedbackInput): { ok: boolean; error?: string } {
-    return commit((d) => {
-      const iv = d.interviews.find((i) => i.id === interviewId);
-      if (!iv) return { ok: false, error: "Interview not found." };
-      if (iv.status === "Cancelled") return { ok: false, error: "This interview was cancelled." };
-      if (iv.date > DEMO_TODAY) return { ok: false, error: "Feedback can be submitted once the interview has taken place." };
-      const app = d.applications.find((a) => a.id === iv.applicationId);
-      const overall = Math.round((input.ratings.reduce((a, r) => a + r.score, 0) / Math.max(1, input.ratings.length)) * 10) / 10;
-      const existing = d.feedbacks.find((f) => f.interviewId === interviewId);
-      if (existing) {
-        if (!canEditFeedback(d, existing)) return { ok: false, error: "Feedback is locked after the final decision." };
-        Object.assign(existing, input, { overall, updatedAt: nowStamp() });
-      } else {
-        d.feedbacks.unshift({ id: nextId(d, "F", "F-"), interviewId, applicationId: iv.applicationId, candidateId: iv.candidateId, interviewerId: iv.interviewerId, interviewer: iv.interviewer, round: iv.round, ...input, overall, submittedAt: DEMO_TODAY });
-      }
-      iv.status = "Completed";
-      iv.feedback = "Submitted";
-      const name = cName(d, iv.candidateId);
-      const positive = input.recommendation === "Hire" || input.recommendation === "Strong Hire";
-      if (app && !existing && app.stage === "Technical") {
-        if (positive) setStage(d, app, "HR Round", `Technical feedback: ${input.recommendation} (${overall}/5)`, iv.interviewer);
-        else {
-          app.status = "On Hold";
-          app.history.push({ at: nowStamp(), stage: app.stage, note: `Technical feedback: ${input.recommendation} — awaiting HR decision`, actor: iv.interviewer });
-          syncCandidate(d, app.candidateId);
-        }
-      }
-      notify(d, { audience: "hr", kind: "feedback", title: existing ? "Feedback updated" : "Interview feedback submitted", body: `${iv.interviewer} rated ${name} ${overall}/5 · ${input.recommendation}.`, type: positive ? "success" : "warning", link: `/hr/candidates/${iv.candidateId}` });
-      log(d, iv.interviewer, existing ? "Updated feedback" : "Submitted feedback", `${name} · ${iv.round} (${input.recommendation})`, { candidateId: iv.candidateId, applicationId: iv.applicationId });
-      return { ok: true };
-    });
+  async submit(interviewId: string, input: FeedbackDTO): Promise<ActionResult<{ transition: "HR Round" | "On Hold" | null }>> {
+    try {
+      const out = await api<{ transition: "HR Round" | "On Hold" | null }>(`/api/interviews/${interviewId}/feedback`, { body: input });
+      await afterInterviewChange();
+      return { ok: true, value: { transition: out.transition } };
+    } catch (e) {
+      return fail(e);
+    }
   },
 };
 
@@ -961,83 +914,60 @@ export const challengeActions = {
   },
 };
 
-export type InterviewerInput = Omit<Interviewer, "id">;
+export type InterviewerInput = InterviewerCreateDTO;
+type InterviewerMutation = { interviewer: Interviewer; delivery?: MailOutcome };
 
+/** Interviewers and their login accounts live in PostgreSQL (/api/interviewers, /api/me/interviewer). */
 export const interviewerActions = {
-  create(input: InterviewerInput) {
-    return commit((d) => {
-      const maxIv = d.interviewers.reduce((max, iv) => {
-        const num = parseInt(iv.id.replace(/\D/g, ""), 10);
-        return isNaN(num) ? max : Math.max(max, num);
-      }, 0);
-      const n = Math.max(d.counters["IV"] ?? 0, maxIv) + 1;
-      d.counters["IV"] = n;
-      const id = `IV-${n}`;
-
-      const iv: Interviewer = {
-        ...input,
-        id,
-      };
-      d.interviewers.unshift(iv);
-      d.users.push({
-        id: `U-${id}`,
-        name: iv.name,
-        email: iv.email,
-        title: iv.title,
-        role: "interviewer",
-        interviewerId: id,
-      });
-      log(d, HR_NAME, "Added interviewer", `${iv.name} · ${iv.title} (${iv.department})`);
-      return iv;
-    });
+  async create(input: InterviewerCreateDTO): Promise<ActionResult<InterviewerMutation>> {
+    try {
+      const out = await api<InterviewerMutation>("/api/interviewers", { body: input });
+      await refreshInterviews();
+      return { ok: true, value: out };
+    } catch (e) {
+      return fail(e);
+    }
   },
-  update(id: string, patch: Partial<InterviewerInput>) {
-    return commit((d) => {
-      const iv = d.interviewers.find((x) => x.id === id);
-      if (!iv) return null;
-      Object.assign(iv, patch);
-      const u = d.users.find((user) => user.interviewerId === id);
-      if (u) {
-        if (patch.name) u.name = patch.name;
-        if (patch.email) u.email = patch.email;
-        if (patch.title) u.title = patch.title;
-      }
-      log(d, HR_NAME, "Updated interviewer profile", iv.name);
-      return iv;
-    });
+  async update(id: string, patch: InterviewerUpdateDTO): Promise<ActionResult<InterviewerMutation>> {
+    try {
+      const out = await api<InterviewerMutation>(`/api/interviewers/${id}`, { method: "PATCH", body: patch });
+      await refreshInterviews();
+      return { ok: true, value: out };
+    } catch (e) {
+      return fail(e);
+    }
   },
-  remove(id: string): { ok: boolean; error?: string } {
-    return commit((d) => {
-      const pendingInterviews = d.interviews.filter(
-        (i) => i.interviewerId === id && (i.status === "Scheduled" || i.feedback === "Pending")
-      );
-      if (pendingInterviews.length > 0) {
-        return {
-          ok: false,
-          error: `Cannot delete: ${pendingInterviews.length} pending or scheduled interview(s) are assigned to this interviewer. Please reassign or complete them before deleting.`,
-        };
-      }
-      const iv = d.interviewers.find((x) => x.id === id);
-      const name = iv?.name ?? id;
-      d.interviewers = d.interviewers.filter((x) => x.id !== id);
-      d.users = d.users.filter((user) => user.interviewerId !== id);
-      log(d, HR_NAME, "Removed interviewer", name);
-      return { ok: true };
-    });
+  async remove(id: string): Promise<ActionResult> {
+    try {
+      await api(`/api/interviewers/${id}`, { method: "DELETE" });
+      await refreshInterviews();
+      return { ok: true, value: undefined };
+    } catch (e) {
+      return fail(e);
+    }
   },
-  setAvailability(id: string, slots: string[]) {
-    commit((d) => {
-      const iv = d.interviewers.find((x) => x.id === id);
-      if (!iv) return;
-      iv.availability = slots;
-      log(d, iv.name, "Updated availability", `${slots.length} weekly slots`);
-    });
+  async resendInvite(id: string): Promise<ActionResult<InterviewerMutation>> {
+    try {
+      const out = await api<InterviewerMutation>(`/api/interviewers/${id}/resend-invite`, { method: "POST" });
+      await refreshInterviews();
+      return { ok: true, value: out };
+    } catch (e) {
+      return fail(e);
+    }
   },
-  updateProfile(id: string, patch: { skills?: string[]; domains?: string[]; bio?: string; maxPerWeek?: number }) {
-    commit((d) => {
-      const iv = d.interviewers.find((x) => x.id === id);
-      if (iv) Object.assign(iv, patch);
-    });
+  /** Signed-in interviewer: weekly availability slots such as "Mon-10:00". */
+  async setAvailability(_id: string, slots: string[]): Promise<ActionResult> {
+    return interviewerActions.updateProfile(_id, { availability: slots });
+  },
+  /** Signed-in interviewer: own skills, domains, bio, weekly cap, availability. */
+  async updateProfile(_id: string, patch: { skills?: string[]; domains?: string[]; bio?: string; maxPerWeek?: number; availability?: string[] }): Promise<ActionResult> {
+    try {
+      await api("/api/me/interviewer", { method: "PATCH", body: patch });
+      await refreshInterviews();
+      return { ok: true, value: undefined };
+    } catch (e) {
+      return fail(e);
+    }
   },
 };
 

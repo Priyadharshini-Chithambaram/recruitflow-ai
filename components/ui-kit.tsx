@@ -288,5 +288,7 @@ const toneExtra: Record<string, string> = {
   Flagged: "bg-warning/10 text-warning border-warning/30",
   Medium: "bg-warning/10 text-warning border-warning/30",
   Hard: "bg-destructive/10 text-destructive border-destructive/25",
+  "Pending activation": "bg-warning/10 text-warning border-warning/30",
+  Inactive: "bg-muted text-muted-foreground border-border",
 };
 Object.assign(tones, toneExtra);

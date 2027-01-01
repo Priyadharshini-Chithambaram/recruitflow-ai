@@ -1,22 +1,10 @@
 "use client";
 
 import { DEFAULT_DEPARTMENT, DEPARTMENT_NAMES } from "@/lib/departments";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import Link from "next/link";
 import { toast } from "sonner";
-import {
-  AlertCircle,
-  Calendar,
-  Check,
-  Clock,
-  Mail,
-  Pencil,
-  Plus,
-  Search,
-  Sparkles,
-  Trash2,
-  UserCheck,
-  X,
-} from "lucide-react";
+import { AlertCircle, ExternalLink, Loader2, Mail, Pencil, Phone, Plus, Search, Send, Sparkles, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -38,11 +26,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { EmptyState, Field, FilterSelect, Initials, opts, PageHeader, Panel, SimBadge } from "@/components/ui-kit";
+import { EmptyState, Field, FilterSelect, Initials, opts, PageHeader, Panel, StatusBadge } from "@/components/ui-kit";
 import { interviewerActions, useDb } from "@/lib/mock/store";
-import { DEMO_TODAY, recommendInterviewers } from "@/lib/mock/logic";
-import { interviewerWorkload } from "@/lib/mock/analytics";
 import type { Interviewer } from "@/lib/mock/types";
+import { rankInterviewers, todayIn, weekStartOf, addDays } from "@/lib/scheduling";
 
 const defaultDepartments = DEPARTMENT_NAMES;
 
@@ -89,19 +76,10 @@ const availableSkillCatalog = [
   "Behavioral Interviewing",
 ];
 
-const defaultSlots = [
-  "Mon-10:00",
-  "Mon-11:00",
-  "Tue-14:00",
-  "Tue-15:00",
-  "Wed-10:00",
-  "Thu-14:00",
-  "Fri-11:00",
-];
-
 interface InterviewerFormData {
   name: string;
   email: string;
+  phone: string;
   title: string;
   department: string;
   experienceYears: number;
@@ -109,21 +87,23 @@ interface InterviewerFormData {
   skills: string[];
   domains: string;
   bio: string;
-  availability?: string[];
 }
 
 const emptyForm: InterviewerFormData = {
   name: "",
   email: "",
+  phone: "",
   title: "Senior Engineer",
   department: DEFAULT_DEPARTMENT,
   experienceYears: 6,
   maxPerWeek: 5,
   skills: ["React", "TypeScript", "Node.js"],
   domains: DEFAULT_DEPARTMENT,
-  bio: "Technical interviewer focused on architecture, problem solving, and system design.",
-  availability: defaultSlots,
+  bio: "",
 };
+
+const STATUS_FILTERS = ["Pending activation", "Active", "Inactive"];
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function InterviewersPage() {
   const db = useDb();
@@ -131,6 +111,9 @@ export default function InterviewersPage() {
   const [jobId, setJobId] = useState(jobs[0]?.id ?? "");
   const [search, setSearch] = useState("");
   const [deptFilter, setDeptFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [saving, setSaving] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   // Create / Edit modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -143,12 +126,30 @@ export default function InterviewersPage() {
   const [deletingInterviewer, setDeletingInterviewer] = useState<Interviewer | null>(null);
 
   const job = db.jobs.find((j) => j.id === jobId);
-  const recs = job ? recommendInterviewers(job, db.interviewers, db.interviews) : [];
-  const load = interviewerWorkload(db);
+  // Same deterministic ranking the scheduler uses, previewed for the job's minimum experience.
+  const weekLoad = useMemo(() => {
+    const from = weekStartOf(todayIn());
+    const to = addDays(from, 7);
+    const m = new Map<string, number>();
+    for (const i of db.interviews) if (i.status !== "Cancelled" && i.date >= from && i.date < to) m.set(i.interviewerId, (m.get(i.interviewerId) ?? 0) + 1);
+    return m;
+  }, [db.interviews]);
+  const recs = useMemo(
+    () =>
+      job
+        ? rankInterviewers(
+            { jobSkills: job.skills, candidateSkills: [], candidateExperience: job.minExp ?? 0, department: job.department },
+            db.interviewers.map((i) => ({ ...i, accountActive: i.accountStatus === "Active" })),
+            (id) => weekLoad.get(id) ?? 0,
+          ).filter((r) => r.eligible)
+        : [],
+    [job, db.interviewers, weekLoad],
+  );
 
   // Filter interviewers
   const filteredInterviewers = db.interviewers.filter((p) => {
     const matchDept = deptFilter === "all" || p.department === deptFilter;
+    const matchStatus = statusFilter === "all" || p.accountStatus === statusFilter;
     const matchSearch =
       search.trim() === "" ||
       p.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -156,7 +157,7 @@ export default function InterviewersPage() {
       p.email.toLowerCase().includes(search.toLowerCase()) ||
       p.skills.some((s) => s.toLowerCase().includes(search.toLowerCase())) ||
       p.domains.some((d) => d.toLowerCase().includes(search.toLowerCase()));
-    return matchDept && matchSearch;
+    return matchDept && matchStatus && matchSearch;
   });
 
   const openCreateModal = () => {
@@ -172,6 +173,7 @@ export default function InterviewersPage() {
     setFormData({
       name: iv.name,
       email: iv.email,
+      phone: iv.phone ?? "",
       title: iv.title,
       department: iv.department,
       experienceYears: iv.experienceYears,
@@ -179,7 +181,6 @@ export default function InterviewersPage() {
       skills: [...iv.skills],
       domains: iv.domains.join(", "),
       bio: iv.bio,
-      availability: iv.availability,
     });
     setFormErrors({});
     setCustomSkillInput("");
@@ -215,12 +216,13 @@ export default function InterviewersPage() {
   const validateForm = () => {
     const errors: Record<string, string> = {};
     if (!formData.name.trim()) errors.name = "Interviewer full name is required";
-    if (!formData.email.trim() || !formData.email.includes("@")) {
+    if (!EMAIL_RE.test(formData.email.trim())) {
       errors.email = "Valid email address is required";
     }
     if (!formData.title.trim()) errors.title = "Job title is required";
-    if (formData.experienceYears < 0) errors.experienceYears = "Experience cannot be negative";
-    if (formData.maxPerWeek <= 0) errors.maxPerWeek = "Max capacity must be at least 1 interview per week";
+    if (formData.phone.trim() && !/^\+?[0-9 ()-]{7,20}$/.test(formData.phone.trim())) errors.phone = "Use digits, spaces, dashes or a leading +";
+    if (!Number.isInteger(formData.experienceYears) || formData.experienceYears < 0 || formData.experienceYears > 50) errors.experienceYears = "Experience must be a whole number between 0 and 50";
+    if (!Number.isInteger(formData.maxPerWeek) || formData.maxPerWeek < 1 || formData.maxPerWeek > 40) errors.maxPerWeek = "Between 1 and 40 interviews per week";
     if (formData.skills.length === 0) errors.skills = "At least one skill is required";
     if (!formData.domains.trim()) errors.domains = "At least one domain is required";
 
@@ -228,7 +230,7 @@ export default function InterviewersPage() {
     return Object.keys(errors).length === 0;
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!validateForm()) {
       toast.error("Please fill in all required fields");
       return;
@@ -236,7 +238,8 @@ export default function InterviewersPage() {
 
     const payload = {
       name: formData.name.trim(),
-      email: formData.email.trim(),
+      email: formData.email.trim().toLowerCase(),
+      phone: formData.phone.trim(),
       title: formData.title.trim(),
       department: formData.department,
       experienceYears: Number(formData.experienceYears),
@@ -247,40 +250,58 @@ export default function InterviewersPage() {
         .map((d) => d.trim())
         .filter(Boolean),
       bio: formData.bio.trim(),
-      availability: formData.availability && formData.availability.length > 0 ? formData.availability : defaultSlots,
     };
 
-    if (editingId) {
-      const updated = interviewerActions.update(editingId, payload);
-      if (updated) {
-        toast.success(`Interviewer "${payload.name}" updated successfully`);
-      } else {
-        toast.error("Failed to update interviewer");
-      }
-    } else {
-      const created = interviewerActions.create(payload);
-      toast.success(`Interviewer "${created.name}" added to panel`);
+    setSaving(true);
+    const res = editingId ? await interviewerActions.update(editingId, payload) : await interviewerActions.create(payload);
+    setSaving(false);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
     }
-
+    const d = res.value.delivery;
+    if (!editingId) {
+      if (d?.sent) toast.success(`${payload.name} added. An activation link was emailed to ${payload.email} (valid for 72 hours).`);
+      else toast.warning(`${payload.name} added, but the activation email couldn't be sent${d && !d.sent ? `: ${d.error}` : ""}. Use "Resend invite" once email is working.`);
+    } else if (d) {
+      (d.sent ? toast.success : toast.warning)(d.sent ? `Saved. A new activation link was sent to ${payload.email}; the old link no longer works.` : `Saved, but the new activation email couldn't be sent: ${d.error}`);
+    } else toast.success(`Interviewer "${payload.name}" updated`);
     setModalOpen(false);
   };
 
-  const handleDelete = () => {
+  const handleDelete = async () => {
     if (!deletingInterviewer) return;
-    const res = interviewerActions.remove(deletingInterviewer.id);
-    if (res.ok) {
-      toast.success(`Interviewer "${deletingInterviewer.name}" removed`);
-    } else {
-      toast.error(res.error ?? "Failed to delete interviewer");
-    }
+    setBusyId(deletingInterviewer.id);
+    const res = await interviewerActions.remove(deletingInterviewer.id);
+    setBusyId(null);
+    if (res.ok) toast.success(`Interviewer "${deletingInterviewer.name}" deleted`);
+    else toast.error(res.error);
     setDeletingInterviewer(null);
+  };
+
+  const resend = async (p: Interviewer) => {
+    setBusyId(p.id);
+    const res = await interviewerActions.resendInvite(p.id);
+    setBusyId(null);
+    if (!res.ok) return toast.error(res.error);
+    const d = res.value.delivery;
+    if (d?.sent) toast.success(`A new activation link was sent to ${p.email}. Earlier links no longer work.`);
+    else toast.warning(`The activation email couldn't be sent${d && !d.sent ? `: ${d.error}` : ""}.`);
+  };
+
+  const toggleActive = async (p: Interviewer) => {
+    setBusyId(p.id);
+    const res = await interviewerActions.update(p.id, { active: p.accountStatus !== "Active" });
+    setBusyId(null);
+    if (!res.ok) return toast.error(res.error);
+    toast.success(p.accountStatus === "Active" ? `${p.name} can no longer sign in.` : `${p.name} can sign in again.`);
   };
 
   return (
     <>
       <PageHeader
         title="Interviewers"
-        description="Interview panel, technical skills, published availability, and workload. Recommendations are used automatically when scheduling."
+        description="Interview panel, accounts, skills and workload. New interviewers get an activation email and can sign in once they set a password."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button onClick={openCreateModal} className="gap-1.5">
@@ -296,7 +317,6 @@ export default function InterviewersPage() {
         className="mb-6"
         action={
           <div className="flex items-center gap-2">
-            <SimBadge />
             <FilterSelect
               value={jobId}
               onChange={setJobId}
@@ -308,20 +328,21 @@ export default function InterviewersPage() {
       >
         <ol className="grid gap-2 md:grid-cols-2">
           {recs.slice(0, 4).map((r, i) => (
-            <li key={r.interviewer.id} className="flex items-start gap-3 rounded-lg border bg-card p-3 shadow-xs">
+            <li key={r.id} className="flex items-start gap-3 rounded-lg border bg-card p-3 shadow-xs">
               <span className="font-mono text-sm text-muted-foreground">#{i + 1}</span>
               <div className="flex-1">
                 <p className="flex items-center gap-1.5 text-sm font-medium">
-                  {i === 0 && <Sparkles className="size-3.5 text-primary" />} {r.interviewer.name}
+                  {i === 0 && <Sparkles className="size-3.5 text-primary" />} {r.name}
                 </p>
                 <p className="text-[11px] text-muted-foreground">{r.reasons.join(" · ")}</p>
               </div>
               <span className="font-mono text-lg font-semibold text-primary">{r.score}</span>
             </li>
           ))}
+          {recs.length === 0 && <li className="text-sm text-muted-foreground">No active interviewer has the skills for this job yet.</li>}
         </ol>
         <p className="mt-3 text-[11px] text-muted-foreground">
-          Score = skill overlap (50) + domain (20) + experience (10) + availability & weekly load (20).
+          Score = required-skill coverage (45) + candidate-skill overlap (10) + domain (15) + seniority (15) + weekly load (15). Only activated interviewers with a matching skill are eligible.
         </p>
       </Panel>
 
@@ -343,18 +364,17 @@ export default function InterviewersPage() {
             options={opts("All departments", defaultDepartments)}
             className="w-44"
           />
+          <FilterSelect value={statusFilter} onChange={setStatusFilter} options={opts("All accounts", STATUS_FILTERS)} className="w-44" />
         </div>
       </div>
 
       {/* Interviewers Grid */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {filteredInterviewers.map((p) => {
-          const w = load.find((x) => x.id === p.id);
-          const done = db.feedbacks.filter((f) => f.interviewerId === p.id).length;
-          const pending = db.interviews.filter(
-            (i) => i.interviewerId === p.id && i.status === "Scheduled" && i.date < DEMO_TODAY
-          ).length;
-          const util = w ? Math.min(100, Math.round((w.upcoming / Math.max(1, p.maxPerWeek)) * 100)) : 0;
+          const thisWeek = weekLoad.get(p.id) ?? 0;
+          const counts = p.counts ?? { scheduled: 0, completed: 0, pendingFeedback: 0, total: 0 };
+          const util = Math.min(100, Math.round((thisWeek / Math.max(1, p.maxPerWeek)) * 100));
+          const status = p.accountStatus ?? "Pending activation";
 
           return (
             <div
@@ -366,16 +386,10 @@ export default function InterviewersPage() {
                   <Initials name={p.name} className="size-11 text-sm shrink-0" />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between">
-                      <p className="font-semibold text-foreground truncate">{p.name}</p>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                          util >= 80
-                            ? "bg-warning/15 text-warning-foreground"
-                            : "bg-success/10 text-success"
-                        }`}
-                      >
-                        {util >= 80 ? "Busy" : "Available"}
-                      </span>
+                      <Link href={`/hr/interviewers/${p.id}`} className="truncate font-semibold text-foreground hover:underline">
+                        {p.name}
+                      </Link>
+                      <StatusBadge value={status} />
                     </div>
                     <p className="text-xs text-muted-foreground truncate">
                       {p.title} · {p.experienceYears}y exp
@@ -383,6 +397,16 @@ export default function InterviewersPage() {
                     <p className="text-[11px] text-muted-foreground flex items-center gap-1 mt-0.5">
                       <Mail className="size-3" /> {p.email}
                     </p>
+                    {p.phone && (
+                      <p className="text-[11px] text-muted-foreground flex items-center gap-1">
+                        <Phone className="size-3" /> {p.phone}
+                      </p>
+                    )}
+                    {status === "Pending activation" && p.invite && (
+                      <p className={`mt-0.5 text-[11px] ${p.invite.expired || p.invite.delivery === "Failed" ? "text-destructive" : "text-muted-foreground"}`}>
+                        {p.invite.delivery === "Failed" ? "Activation email failed to send" : p.invite.expired ? "Activation link expired" : `Invite sent ${p.invite.sentAt}, expires ${p.invite.expiresAt}`}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -404,9 +428,9 @@ export default function InterviewersPage() {
 
                 <div className="mt-4 grid grid-cols-3 gap-2 text-center">
                   {[
-                    ["Upcoming", w?.upcoming ?? 0],
-                    ["Overdue", pending],
-                    ["Feedback", done],
+                    ["Scheduled", counts.scheduled],
+                    ["Awaiting feedback", counts.pendingFeedback],
+                    ["Completed", counts.completed],
                   ].map(([k, v]) => (
                     <div key={k} className="rounded-lg bg-muted/40 py-2">
                       <p className="font-mono text-sm font-semibold">{v}</p>
@@ -418,8 +442,8 @@ export default function InterviewersPage() {
 
               <div className="mt-4 border-t border-border pt-3">
                 <div className="flex items-center justify-between text-[11px] text-muted-foreground mb-1">
-                  <span>Capacity: {w?.upcoming ?? 0}/{p.maxPerWeek} weekly</span>
-                  <span>{p.availability.length} published slots</span>
+                  <span>This week: {thisWeek}/{p.maxPerWeek}</span>
+                  <span>{p.availability.length ? `${p.availability.length} published slots` : "Any working hour"}</span>
                 </div>
                 <div className="h-1.5 overflow-hidden rounded-full bg-muted">
                   <div
@@ -429,7 +453,23 @@ export default function InterviewersPage() {
                 </div>
 
                 {/* Edit & Delete Actions */}
-                <div className="mt-3 flex items-center justify-end gap-1.5">
+                <div className="mt-3 flex flex-wrap items-center justify-end gap-1.5">
+                  {busyId === p.id && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
+                  {status === "Pending activation" && (
+                    <Button size="sm" variant="ghost" disabled={busyId === p.id} onClick={() => resend(p)} className="h-8 gap-1 text-xs text-muted-foreground hover:text-foreground">
+                      <Send className="size-3.5" /> Resend invite
+                    </Button>
+                  )}
+                  {status !== "Pending activation" && (
+                    <Button size="sm" variant="ghost" disabled={busyId === p.id} onClick={() => toggleActive(p)} className="h-8 text-xs text-muted-foreground hover:text-foreground">
+                      {status === "Active" ? "Deactivate" : "Reactivate"}
+                    </Button>
+                  )}
+                  <Button size="sm" variant="ghost" asChild className="h-8 gap-1 text-xs text-muted-foreground hover:text-foreground">
+                    <Link href={`/hr/interviewers/${p.id}`}>
+                      <ExternalLink className="size-3.5" /> View
+                    </Link>
+                  </Button>
                   <Button
                     size="sm"
                     variant="ghost"
@@ -463,7 +503,9 @@ export default function InterviewersPage() {
           <DialogHeader>
             <DialogTitle>{editingId ? "Edit interviewer profile" : "Add new interviewer"}</DialogTitle>
             <DialogDescription>
-              Configure interviewer details, domain expertise, skill strengths, and weekly capacity.
+              {editingId
+                ? "Update the interviewer's details. The email can only be changed until the account is activated."
+                : "The interviewer gets an email with a link to set a password (valid for 72 hours). They can't sign in until then."}
             </DialogDescription>
           </DialogHeader>
 
@@ -480,11 +522,16 @@ export default function InterviewersPage() {
                 <Input
                   type="email"
                   value={formData.email}
+                  disabled={!!editingId && db.interviewers.find((i) => i.id === editingId)?.accountStatus !== "Pending activation"}
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                  placeholder="priya@talentflow.demo"
+                  placeholder="name@company.com"
                 />
               </Field>
             </div>
+
+            <Field label="Phone" error={formErrors.phone}>
+              <Input type="tel" value={formData.phone} onChange={(e) => setFormData({ ...formData, phone: e.target.value })} placeholder="+91 98765 43210" maxLength={20} />
+            </Field>
 
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Job title *" error={formErrors.title}>
@@ -517,7 +564,7 @@ export default function InterviewersPage() {
                 <Input
                   type="number"
                   min={1}
-                  max={20}
+                  max={40}
                   value={formData.maxPerWeek}
                   onChange={(e) => setFormData({ ...formData, maxPerWeek: Number(e.target.value) })}
                 />
@@ -615,8 +662,9 @@ export default function InterviewersPage() {
             <Button variant="outline" onClick={() => setModalOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={handleSave}>
-              {editingId ? "Save changes" : "Add interviewer"}
+            <Button onClick={handleSave} disabled={saving}>
+              {saving && <Loader2 className="size-4 animate-spin" />}
+              {editingId ? "Save changes" : "Add and send invite"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -627,26 +675,27 @@ export default function InterviewersPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2 text-destructive">
-              <AlertCircle className="size-5" /> Remove interviewer from panel?
+              <AlertCircle className="size-5" /> Delete interviewer?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to remove <strong>{deletingInterviewer?.name}</strong> from the active interviewer panel?
+              Delete <strong>{deletingInterviewer?.name}</strong> and their login account?
               {deletingInterviewer && (() => {
-                const pending = db.interviews.filter(
-                  (i) => i.interviewerId === deletingInterviewer.id && (i.status === "Scheduled" || i.feedback === "Pending")
-                ).length;
-                if (pending > 0) {
+                const c = deletingInterviewer.counts;
+                if (c && c.scheduled + c.pendingFeedback > 0) {
                   return (
                     <span className="mt-2 block rounded-md bg-destructive/15 p-2.5 text-xs text-destructive font-medium border border-destructive/30">
-                      Cannot delete: {pending} scheduled or pending interview(s) are currently assigned to this interviewer. Please reassign or complete them before deleting.
+                      Can&apos;t delete: {c.scheduled} scheduled and {c.pendingFeedback} awaiting-feedback interview(s). Reschedule them with another interviewer or cancel them first.
                     </span>
                   );
                 }
-                return (
-                  <span className="mt-2 block text-xs text-muted-foreground">
-                    This will remove their profile and future availability slots from the scheduling recommendations.
-                  </span>
-                );
+                if (c && c.total > 0) {
+                  return (
+                    <span className="mt-2 block rounded-md bg-destructive/15 p-2.5 text-xs text-destructive font-medium border border-destructive/30">
+                      Can&apos;t delete: this interviewer has past interviews and feedback that are kept for the record. Deactivate the account instead.
+                    </span>
+                  );
+                }
+                return <span className="mt-2 block text-xs text-muted-foreground">They have no interviews, so nothing else is affected.</span>;
               })()}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -654,17 +703,10 @@ export default function InterviewersPage() {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={handleDelete}
-              disabled={
-                Boolean(
-                  deletingInterviewer &&
-                    db.interviews.filter(
-                      (i) => i.interviewerId === deletingInterviewer.id && (i.status === "Scheduled" || i.feedback === "Pending")
-                    ).length > 0
-                )
-              }
+              disabled={Boolean(deletingInterviewer?.counts && deletingInterviewer.counts.total > 0) || busyId !== null}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              Remove interviewer
+              Delete interviewer
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

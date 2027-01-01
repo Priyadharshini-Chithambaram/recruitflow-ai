@@ -156,10 +156,12 @@ export function InterviewCalendar({ interviewerId, canManage, detailHref, showCa
               </div>
               {live.meetingLink && live.provider !== "Onsite" && (
                 <div className="col-span-2">
-                  <dt className="text-xs text-muted-foreground">Meeting link (mock — not a real meeting)</dt>
+                  <dt className="text-xs text-muted-foreground">Meeting link</dt>
                   <dd className="flex items-center gap-1 break-all font-mono text-xs">
                     <Link2 className="size-3 shrink-0" />
-                    {live.meetingLink}
+                    <a href={live.meetingLink} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+                      {live.meetingLink}
+                    </a>
                   </dd>
                 </div>
               )}

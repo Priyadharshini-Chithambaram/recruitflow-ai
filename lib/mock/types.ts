@@ -333,7 +333,17 @@ export interface Interviewer {
   availability: string[];
   maxPerWeek: number;
   bio: string;
+  /* Server-provided account details (HR views). */
+  phone?: string;
+  accountStatus?: InterviewerAccountStatus;
+  activatedAt?: string | null;
+  lastLoginAt?: string | null;
+  /** Latest activation link (never the token itself). */
+  invite?: { sentAt: string; expiresAt: string; expired: boolean; delivery: "Not sent" | "Sent" | "Failed"; deliveryError?: string | null } | null;
+  counts?: { scheduled: number; completed: number; pendingFeedback: number; total: number };
 }
+
+export type InterviewerAccountStatus = "Pending activation" | "Active" | "Inactive";
 
 export interface Interview {
   id: string;
@@ -356,6 +366,16 @@ export interface Interview {
   rescheduledFrom?: string;
   cancelReason?: string;
   createdAt: string;
+  /* Server-provided scheduling details. */
+  /** ISO instants (UTC); date/time above are the wall clock in `timezone`. */
+  startsAt?: string;
+  endsAt?: string;
+  timezone?: string;
+  /** How the link was produced: a provider API ("google" | "zoom" | "teams"), pasted by HR ("manual"), or none (onsite). */
+  meetingSource?: "none" | "manual" | "google" | "zoom" | "teams";
+  meetingStatus?: "none" | "created" | "updated" | "cancelled" | "cancel_failed";
+  /** HR interviews: the staff user hosting it (interviewerId is then `hr:<userId>`). */
+  hostUserId?: string | null;
 }
 
 export interface Feedback {
