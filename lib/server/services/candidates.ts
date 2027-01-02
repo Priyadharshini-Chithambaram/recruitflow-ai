@@ -96,10 +96,11 @@ const withRels = { notes: { orderBy: { at: "desc" } }, applications: { include: 
  * the not-yet-migrated scheduling module are still held in the browser). Internal notes and the HR
  * evaluation are never sent to interviewers.
  */
-export function interviewerScope(interviewerId: string): Prisma.CandidateWhereInput {
+export function interviewerScope(interviewerId: string, userId?: string): Prisma.CandidateWhereInput {
   return {
     applications: {
-      some: { OR: [{ interviews: { some: { interviewerId } } }, { stage: { in: ["Technical", "HR Round"] } }] },
+      // userId: HR interviews hosted by an interviewer in the Human Resources department
+      some: { OR: [{ interviews: { some: { interviewerId } } }, ...(userId ? [{ interviews: { some: { hostUserId: userId } } }] : []), { stage: { in: ["Technical", "HR Round"] } }] },
     },
   };
 }
@@ -108,7 +109,7 @@ export async function workspace(user: SessionUser): Promise<{ candidates: Candid
   const isHr = user.role !== "interviewer";
   if (!isHr && !user.interviewerId) return { candidates: [], applications: [] };
   const rows = await prisma.candidate.findMany({
-    where: isHr ? {} : interviewerScope(user.interviewerId!),
+    where: isHr ? {} : interviewerScope(user.interviewerId!, user.id),
     include: withRels,
     orderBy: { addedAt: "desc" },
   });
@@ -121,7 +122,7 @@ export async function workspace(user: SessionUser): Promise<{ candidates: Candid
 
 export async function getCandidate(user: SessionUser, id: string) {
   const isHr = user.role !== "interviewer";
-  const c = await prisma.candidate.findFirst({ where: { id, ...(isHr ? {} : interviewerScope(user.interviewerId ?? "__none__")) }, include: withRels });
+  const c = await prisma.candidate.findFirst({ where: { id, ...(isHr ? {} : interviewerScope(user.interviewerId ?? "__none__", user.id)) }, include: withRels });
   if (!c) throw new ApiError(404, "Candidate not found");
   return { candidate: toCandidate(c, { redact: !isHr }), applications: c.applications.map((a) => toApplication(a, { redact: !isHr })) };
 }

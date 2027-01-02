@@ -5,13 +5,14 @@ import { authConfig } from "./auth.config";
 const { auth } = NextAuth(authConfig);
 
 // Server-side route protection. Pages redirect; APIs answer 401/403 JSON.
-// Public: login page, Auth.js endpoints, candidate portal API (token-gated), health check.
+// Public: login page, Auth.js endpoints, candidate portal API (token-gated), account activation API
+// (token-gated; the /activate page itself is outside the matcher), health check.
 // Route handlers re-check the role themselves (defence in depth); this is the first gate.
 export default auth((req) => {
   const { pathname } = req.nextUrl;
   const user = req.auth?.user as { role?: string } | undefined;
   const isApi = pathname.startsWith("/api/");
-  const isPublicApi = pathname.startsWith("/api/auth") || pathname.startsWith("/api/portal") || pathname === "/api/health";
+  const isPublicApi = pathname.startsWith("/api/auth") || pathname.startsWith("/api/portal") || pathname === "/api/activation" || pathname === "/api/activation/verify" || pathname === "/api/health";
   // CSRF defence in depth (session cookies are SameSite=Lax; the portal uses a header token, not cookies):
   // a state-changing API request that declares a foreign Origin is refused.
   if (isApi && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {

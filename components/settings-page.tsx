@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Field, PageHeader, Panel } from "@/components/ui-kit";
 import type { Role } from "@/lib/auth";
 import { useSession } from "@/components/session";
+import { MeetingProvidersSettings } from "@/components/meeting-providers-settings";
 
 const MIN_PASSWORD = 10;
 
@@ -25,6 +26,11 @@ async function send<T>(url: string, method: string, body?: unknown): Promise<T> 
 type Company = { companyName: string; careersUrl: string; currency: string; timeZone: string; updatedAt: string | null; updatedBy: string };
 
 export function SettingsPage({ role }: { role: Role }) {
+  const [tab, setTab] = useState("profile");
+  // deep link (e.g. back from the Google OAuth consent screen): /hr/settings?tab=meeting-providers
+  useEffect(() => {
+    if (role === "hr" && new URLSearchParams(window.location.search).get("tab") === "meeting-providers") setTab("meeting-providers");
+  }, [role]);
   const u = useSession();
   const { update } = useAuthSession();
   const [p, setP] = useState({ name: u.name, title: u.title });
@@ -108,12 +114,13 @@ export function SettingsPage({ role }: { role: Role }) {
   return (
     <>
       <PageHeader title="Settings" description="Manage your account and preferences." />
-      <Tabs defaultValue="profile">
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="mb-4">
           <TabsTrigger value="profile">Profile</TabsTrigger>
           <TabsTrigger value="security">Security</TabsTrigger>
           <TabsTrigger value="notifications">Notifications</TabsTrigger>
           {role === "hr" && <TabsTrigger value="company">Company</TabsTrigger>}
+          {role === "hr" && <TabsTrigger value="meeting-providers">Meeting providers</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="profile">
@@ -222,6 +229,12 @@ export function SettingsPage({ role }: { role: Role }) {
                 </>
               )}
             </Panel>
+          </TabsContent>
+        )}
+
+        {role === "hr" && (
+          <TabsContent value="meeting-providers">
+            <MeetingProvidersSettings />
           </TabsContent>
         )}
       </Tabs>

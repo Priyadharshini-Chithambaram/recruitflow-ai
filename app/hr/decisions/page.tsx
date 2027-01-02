@@ -2,42 +2,31 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { toast } from "sonner";
-import { CalendarPlus, Check, X } from "lucide-react";
+import { CalendarPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { ConfirmDialog, EmptyState, Field, Initials, PageHeader, Panel, StatusBadge } from "@/components/ui-kit";
+import { EmptyState, Initials, PageHeader, Panel, StatusBadge } from "@/components/ui-kit";
 import { ScheduleInterviewDialog } from "@/components/schedule-dialog";
-import { applicationActions, sel, useDb } from "@/lib/mock/store";
-import { DEMO_TODAY } from "@/lib/mock/logic";
+import { DecisionPanel, HrFeedbackForm, HrFeedbackView } from "@/components/hr-interview";
+import { useViewer } from "@/components/session";
+import { currentHrInterview, hrRoundState, type HrRoundState } from "@/lib/hr-round";
+import { sel, useDb } from "@/lib/mock/store";
 import { cn } from "@/lib/utils";
 
-const blank = { communication: 0, experience: 0, joiningAvailability: "", noticePeriod: "", currentCtc: "", expectedCtc: "", notes: "" };
-
-function Rating({ value, onChange, label }: { value: number; onChange: (n: number) => void; label: string }) {
-  return (
-    <div>
-      <p className="mb-1 text-sm font-medium">{label} *</p>
-      <div className="flex gap-1" role="radiogroup" aria-label={label}>
-        {[1, 2, 3, 4, 5].map((n) => (
-          <button key={n} type="button" role="radio" aria-checked={value === n} onClick={() => onChange(n)} className={cn("size-9 rounded-md border font-mono text-sm", n <= value ? "border-primary bg-ai text-primary-foreground" : "hover:border-primary/40")}>
-            {n}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
+const QUEUE_LABEL: Partial<Record<HrRoundState, string>> = {
+  schedule: "To schedule",
+  schedule_again: "Cancelled",
+  scheduled: "Scheduled",
+  feedback_mine: "Your feedback",
+  feedback_other: "Awaiting feedback",
+  decision_pending: "Decide",
+  on_hold: "On hold",
+};
 
 export default function DecisionsPage() {
   const db = useDb();
   // AppShell renders pages only after the client session check, so window is available here.
   const [appId, setAppId] = useState(() => (typeof window === "undefined" ? "" : (new URLSearchParams(window.location.search).get("app") ?? "")));
-  const [f, setF] = useState(blank);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [decision, setDecision] = useState<"Selected" | "Rejected" | null>(null);
-  const [decisionNotes, setDecisionNotes] = useState("");
+  const viewer = useViewer();
   const [schedule, setSchedule] = useState(false);
 
   const queue = db.applications.filter((a) => a.stage === "HR Round" || (a.stage === "Technical" && a.status === "On Hold"));
@@ -48,38 +37,17 @@ export default function DecisionsPage() {
   }, [appId, queue]);
 
   const app = db.applications.find((a) => a.id === appId);
-  useEffect(() => {
-    setF(app?.hrEvaluation ? { ...app.hrEvaluation } : blank);
-    setErrors({});
-    setDecisionNotes("");
-  }, [appId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const c = app ? sel.candidate(db, app.candidateId) : undefined;
   const ivs = app ? sel.interviewsFor(db, app.id) : [];
   const techFb = ivs.filter((i) => i.kind === "Technical").map((i) => sel.feedbackFor(db, i.id)).filter(Boolean);
-  const hrIv = ivs.find((i) => i.kind === "HR" && i.status !== "Cancelled");
+  const hrIv = app ? currentHrInterview(app, ivs) : undefined;
   const result = app ? sel.resultFor(db, app.id) : undefined;
-  const hrDone = hrIv && (hrIv.status === "Completed" || hrIv.date <= DEMO_TODAY);
-  const locked = !app || app.stage !== "HR Round" || Boolean(app.decision);
-
-  const saveEval = () => {
-    if (!app) return;
-    const e: Record<string, string> = {};
-    if (!f.communication) e.communication = "Rate communication";
-    if (!f.experience) e.experience = "Rate experience";
-    if (!f.joiningAvailability.trim()) e.joiningAvailability = "Required";
-    if (!f.noticePeriod.trim()) e.noticePeriod = "Required";
-    if (!f.expectedCtc.trim()) e.expectedCtc = "Required";
-    if (f.notes.trim().length < 10) e.notes = "At least 10 characters";
-    setErrors(e);
-    if (Object.keys(e).length) return toast.error("Complete the required fields");
-    applicationActions.submitHrEvaluation(app.id, { ...f, interviewId: hrIv?.id, joiningAvailability: f.joiningAvailability.trim(), noticePeriod: f.noticePeriod.trim(), currentCtc: f.currentCtc.trim(), expectedCtc: f.expectedCtc.trim(), notes: f.notes.trim() });
-    toast.success("HR interview evaluation saved");
-  };
+  const st = app ? hrRoundState(app, ivs, viewer).state : "not_reached";
 
   return (
     <>
-      <PageHeader title="HR interview & final decision" description="Record the HR interview (communication, experience, joining availability, compensation), then mark the candidate Selected (→ Offer) or Rejected." />
+      <PageHeader title="HR interview & final decision" description="The assigned HR interviewer submits the HR feedback; the responsible HR then decides: Selected (→ Offer & Hired), Rejected or On Hold." />
       <div className="grid gap-6 lg:grid-cols-[300px_1fr]">
         <Panel title={`Awaiting decision (${queue.length})`}>
           {queue.length ? (
@@ -92,7 +60,7 @@ export default function DecisionsPage() {
                       <p className="truncate font-medium">{sel.candidateName(db, a.candidateId)}</p>
                       <p className="truncate text-xs text-muted-foreground">{sel.jobTitle(db, a.jobId)}</p>
                     </div>
-                    <span className="text-[10px] text-muted-foreground">{a.stage === "Technical" ? "On hold" : a.hrEvaluation ? "Evaluated" : "HR round"}</span>
+                    <span className="text-[10px] text-muted-foreground">{a.stage === "Technical" ? "On hold" : (QUEUE_LABEL[hrRoundState(a, sel.interviewsFor(db, a.id), viewer).state] ?? "HR round")}</span>
                   </button>
                 </li>
               ))}
@@ -149,74 +117,32 @@ export default function DecisionsPage() {
               <Panel
                 title="HR interview"
                 action={
-                  hrIv ? (
+                  hrIv && hrIv.status !== "Cancelled" ? (
                     <span className="text-xs text-muted-foreground">
-                      {hrIv.date} {hrIv.time} · {hrIv.provider} · <StatusBadge value={hrIv.status} />
+                      {hrIv.date} {hrIv.time} · {hrIv.hostUserId === viewer.id ? "You" : hrIv.interviewer} · {hrIv.provider} · <StatusBadge value={st === "feedback_mine" || st === "feedback_other" ? "Feedback Pending" : hrIv.status} />
                     </span>
-                  ) : !app.decision ? (
+                  ) : !app.hrEvaluation ? (
                     <Button size="sm" variant="outline" onClick={() => setSchedule(true)}>
-                      <CalendarPlus className="size-4" /> Schedule HR interview
+                      <CalendarPlus className="size-4" /> {st === "schedule_again" ? "Schedule HR interview again" : "Schedule HR interview"}
                     </Button>
                   ) : undefined
                 }
               >
-                {hrIv && !hrDone && !app.hrEvaluation && <p className="mb-3 text-xs text-muted-foreground">The HR interview is scheduled for {hrIv.date}. You can still record the evaluation now if it took place early.</p>}
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <Rating label="Communication" value={f.communication} onChange={(n) => !locked && setF({ ...f, communication: n })} />
-                    {errors.communication && <p className="mt-1 text-xs text-destructive">{errors.communication}</p>}
-                  </div>
-                  <div>
-                    <Rating label="Relevant experience" value={f.experience} onChange={(n) => !locked && setF({ ...f, experience: n })} />
-                    {errors.experience && <p className="mt-1 text-xs text-destructive">{errors.experience}</p>}
-                  </div>
-                  <Field label="Joining availability *" error={errors.joiningAvailability}>
-                    <Input disabled={locked} value={f.joiningAvailability} onChange={(e) => setF({ ...f, joiningAvailability: e.target.value })} placeholder="e.g. 2026-12-15" />
-                  </Field>
-                  <Field label="Notice period *" error={errors.noticePeriod}>
-                    <Input disabled={locked} value={f.noticePeriod} onChange={(e) => setF({ ...f, noticePeriod: e.target.value })} placeholder="e.g. 30 days" />
-                  </Field>
-                  <Field label="Current CTC">
-                    <Input disabled={locked} value={f.currentCtc} onChange={(e) => setF({ ...f, currentCtc: e.target.value })} placeholder="₹14 LPA" />
-                  </Field>
-                  <Field label="Expected CTC *" error={errors.expectedCtc}>
-                    <Input disabled={locked} value={f.expectedCtc} onChange={(e) => setF({ ...f, expectedCtc: e.target.value })} placeholder="₹18 LPA" />
-                  </Field>
-                  <Field label="Notes *" error={errors.notes} className="sm:col-span-2">
-                    <Textarea disabled={locked} rows={3} value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} />
-                  </Field>
-                </div>
-                {!locked && (
-                  <div className="mt-4 flex justify-end">
-                    <Button onClick={saveEval}>{app.hrEvaluation ? "Update evaluation" : "Save evaluation"}</Button>
-                  </div>
+                {app.hrEvaluation ? (
+                  <HrFeedbackView evaluation={app.hrEvaluation} />
+                ) : hrIv && hrIv.status !== "Cancelled" ? (
+                  <>
+                    {st === "feedback_other" && <p className="mb-3 text-xs text-warning">Awaiting HR feedback from {hrIv.interviewer}.</p>}
+                    <HrFeedbackForm interview={hrIv} application={app} />
+                  </>
+                ) : (
+                  <p className="text-sm text-muted-foreground">{st === "schedule_again" ? `The last HR interview was cancelled${hrIv?.cancelReason ? ` (${hrIv.cancelReason})` : ""}. Schedule a new one.` : "Schedule the HR interview. The HR feedback form opens for the assigned interviewer once it starts."}</p>
                 )}
               </Panel>
             )}
 
             <Panel title="Final decision">
-              {app.decision ? (
-                <p className="text-sm">
-                  <StatusBadge value={app.decision.outcome} /> {app.decision.notes} <span className="text-xs text-muted-foreground">· {app.decision.at}</span>
-                </p>
-              ) : (
-                <>
-                  <Textarea rows={2} value={decisionNotes} onChange={(e) => setDecisionNotes(e.target.value)} placeholder="Decision notes (required)" />
-                  <div className="mt-3 flex flex-wrap justify-end gap-2">
-                    <Button variant="outline" disabled={decisionNotes.trim().length < 5} onClick={() => setDecision("Rejected")}>
-                      <X className="size-4" /> Reject
-                    </Button>
-                    <Button
-                      disabled={decisionNotes.trim().length < 5 || app.stage !== "HR Round" || !app.hrEvaluation}
-                      title={app.stage !== "HR Round" ? "Only HR Round candidates can be selected" : !app.hrEvaluation ? "Save the HR interview evaluation first" : undefined}
-                      onClick={() => setDecision("Selected")}
-                    >
-                      <Check className="size-4" /> Select → Offer
-                    </Button>
-                  </div>
-                  {app.stage === "HR Round" && !app.hrEvaluation && <p className="mt-2 text-right text-xs text-muted-foreground">Selecting requires a saved HR interview evaluation.</p>}
-                </>
-              )}
+              <DecisionPanel app={app} hrInterview={hrIv} candidateName={c.name} technicalHold={app.stage === "Technical" && app.status === "On Hold"} />
             </Panel>
           </div>
         ) : (
@@ -245,21 +171,6 @@ export default function DecisionsPage() {
       </Panel>
 
       {schedule && app && <ScheduleInterviewDialog open={schedule} onOpenChange={setSchedule} kind="HR" applicationId={app.id} />}
-      <ConfirmDialog
-        open={!!decision}
-        onOpenChange={(o) => !o && setDecision(null)}
-        title={decision === "Selected" ? `Select ${c?.name}?` : `Reject ${c?.name}?`}
-        description={decision === "Selected" ? "The candidate moves to the Offer stage. You can then draft an offer." : "The candidate is marked Rejected. The interviewers involved are notified."}
-        confirmLabel={decision === "Selected" ? "Select" : "Reject"}
-        destructive={decision === "Rejected"}
-        onConfirm={() => {
-          if (app && decision) {
-            applicationActions.finalDecision(app.id, decision, decisionNotes.trim());
-            toast.success(decision === "Selected" ? "Selected — moved to Offer" : "Candidate rejected");
-          }
-          setDecision(null);
-        }}
-      />
     </>
   );
 }

@@ -2,19 +2,33 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api-client";
-import { ArrowDown, ArrowLeft, ArrowUp, Check, GripVertical, Plus, Sparkles, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, Check, GripVertical, Plus, Send, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Field, FilterSelect, PageHeader, Panel } from "@/components/ui-kit";
+import { ConfirmDialog, Field, FilterSelect, PageHeader, Panel } from "@/components/ui-kit";
 import { SkillPicker } from "@/components/skill-picker";
 import { stageTypes, workflowTemplates } from "@/lib/mock/seed";
-import { jobActions } from "@/lib/mock/store";
+import { jobActions, jobApprovalActions } from "@/lib/mock/store";
+import { SubmitForApprovalDialog } from "@/components/job-approval";
+import { APPROVAL_FIELDS } from "@/lib/validation/job";
+
+const FIELD_LABELS: Record<(typeof APPROVAL_FIELDS)[number], string> = {
+  title: "the title",
+  department: "the department",
+  minExp: "the minimum experience",
+  maxExp: "the maximum experience",
+  summary: "the summary",
+  responsibilities: "the responsibilities",
+  education: "the education requirement",
+  skills: "the required skills",
+  optionalSkills: "the nice-to-have skills",
+};
 import { allocate } from "@/lib/mock/question-bank";
 import { COUNT_LIMITS, DEFAULT_DEPARTMENT, DEPARTMENT_NAMES, categoriesFor, categoryLabel, countsError, defaultCounts, department, normalizeCounts, totalCount, type CategoryCounts } from "@/lib/departments";
 import type { AssessmentCategory, Job, StageCfg } from "@/lib/mock/types";
@@ -102,15 +116,21 @@ export function JobForm({ job }: { job?: Job }) {
   const upd = (i: number, p: Partial<StageCfg>) => setStages(stages.map((s, j) => (j === i ? { ...s, ...p } : s)));
 
   const [saving, setSaving] = useState(false);
-  const save = async (status: Job["status"]) => {
+  const [submitOpen, setSubmitOpen] = useState(false);
+  const [resetConfirm, setResetConfirm] = useState<(typeof APPROVAL_FIELDS)[number][] | null>(null);
+  /** the draft created by "Submit for approval", so a failed submit doesn't create a second job */
+  const createdRef = useRef<Job | null>(null);
+  const validAll = () => {
     for (const s of [0, 1, 2]) {
       if (!validate(s)) {
         setStep(s);
         toast.error("Please fix the highlighted fields");
-        return;
+        return false;
       }
     }
-    const input = {
+    return true;
+  };
+  const buildInput = (status: Job["status"]) => ({
       title: f.title.trim(),
       department: f.department,
       location: f.location.trim(),
@@ -128,22 +148,54 @@ export function JobForm({ job }: { job?: Job }) {
       assessmentCategories: effectiveCats,
       assessmentCounts: effective,
       workflow: stages,
-    };
+  });
+  /** Fields that need a new approval when changed on an approved job (same list as the server). */
+  const approvalChanges = (input: ReturnType<typeof buildInput>) =>
+    job && job.approvalStatus === "Approved" ? APPROVAL_FIELDS.filter((k) => JSON.stringify(input[k]) !== JSON.stringify(job[k])) : [];
+
+  const save = async (confirmedReset = false) => {
+    if (!validAll()) return;
+    const input = buildInput(job ? job.status : "Draft");
+    if (job && !confirmedReset) {
+      const changed = approvalChanges(input);
+      if (changed.length) return setResetConfirm(changed);
+    }
     setSaving(true);
     try {
       if (job) {
-        await jobActions.update(job.id, input);
-        toast.success(`${input.title} updated`);
+        const saved = await jobActions.update(job.id, input);
+        toast.success(saved.approvalStatus !== job.approvalStatus ? `${input.title} updated. Submit it for approval again to publish it.` : `${input.title} updated`);
         router.push(`/hr/jobs/${job.id}`);
       } else {
-        const created = await jobActions.create(input);
-        toast.success(status === "Active" ? `${created.title} published` : `${created.title} saved as draft`);
-        router.push("/hr/jobs");
+        const created = createdRef.current ?? (await jobActions.create(input));
+        toast.success(`${created.title} saved as draft`);
+        router.push(`/hr/jobs/${created.id}`);
       }
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
       setSaving(false);
+    }
+  };
+
+  /** Create the draft (once) and send it to the chosen approver. */
+  const createAndSubmit = async (approverUserId: string, note: string) => {
+    try {
+      const created = createdRef.current ?? (await jobActions.create(buildInput("Draft")));
+      createdRef.current = created;
+      const r = await jobApprovalActions.act(created.id, { action: "submit", approverUserId, note });
+      if (!r.ok) {
+        toast.error(`${created.title} was saved as a draft, but couldn't be submitted: ${r.error}`);
+        router.push(`/hr/jobs/${created.id}`);
+        return false;
+      }
+      const emailed = r.value.emails.every((e) => e.sent);
+      (emailed ? toast.success : toast.warning)(`${created.title} was sent to ${r.value.job.approverName} for approval${emailed ? "" : ", but the email couldn't be sent"}. It goes live once approved.`);
+      router.push(`/hr/jobs/${created.id}`);
+      return true;
+    } catch (e) {
+      toast.error(errorMessage(e));
+      return false;
     }
   };
   const total = totalCount(effective);
@@ -406,20 +458,40 @@ export function JobForm({ job }: { job?: Job }) {
         {step < 3 ? (
           <Button onClick={next}>Continue</Button>
         ) : job ? (
-          <Button disabled={saving} onClick={() => save(job.status)}>
+          <Button disabled={saving || job.approvalStatus === "Pending"} title={job.approvalStatus === "Pending" ? "Withdraw the approval request on the job page before editing" : undefined} onClick={() => save()}>
             <Check className="size-4" /> Save changes
           </Button>
         ) : (
           <div className="flex gap-2">
-            <Button variant="outline" disabled={saving} onClick={() => save("Draft")}>
+            <Button variant="outline" disabled={saving} onClick={() => save()}>
               Save draft
             </Button>
-            <Button disabled={saving} onClick={() => save("Active")}>
-              <Check className="size-4" /> Publish job
+            <Button disabled={saving} onClick={() => validAll() && setSubmitOpen(true)}>
+              <Send className="size-4" /> Submit for approval
             </Button>
           </div>
         )}
       </div>
+      {job?.approvalStatus === "Pending" && (
+        <p className="pb-2 text-right text-xs text-muted-foreground">This job is waiting for {job.approverName ?? "approval"}. Withdraw the request on the job page to edit it.</p>
+      )}
+
+      {!job && (
+        <SubmitForApprovalDialog open={submitOpen} onOpenChange={setSubmitOpen} department={f.department} onSubmit={createAndSubmit} onSaveDraft={() => void save()} />
+      )}
+      <ConfirmDialog
+        open={!!resetConfirm}
+        onOpenChange={(o) => !o && setResetConfirm(null)}
+        title="This change needs a new approval"
+        description={
+          <>
+            You changed {resetConfirm?.map((k) => FIELD_LABELS[k]).join(", ")}. {job?.status === "Active" ? "The job will go offline (back to draft) " : "The job "}
+            until it is approved again.
+          </>
+        }
+        confirmLabel="Save and reset approval"
+        onConfirm={() => (setResetConfirm(null), void save(true))}
+      />
     </>
   );
 }

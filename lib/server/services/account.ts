@@ -33,7 +33,7 @@ export async function changePassword(user: SessionUser, input: z.infer<typeof pa
   if (!rl.ok) throw new ApiError(429, "Too many password change attempts. Try again in 15 minutes.");
   const row = await prisma.user.findUnique({ where: { id: user.id }, select: { passwordHash: true, email: true } });
   if (!row) throw new ApiError(401, "Your session has expired. Please sign in again.");
-  if (!(await bcrypt.compare(input.currentPassword, row.passwordHash))) {
+  if (!row.passwordHash || !(await bcrypt.compare(input.currentPassword, row.passwordHash))) {
     await audit(prisma, user, "Password change failed", `${row.email}: wrong current password`, { ip });
     throw new ApiError(400, "Your current password is incorrect.");
   }

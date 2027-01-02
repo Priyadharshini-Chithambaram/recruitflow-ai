@@ -10,6 +10,7 @@ import { useSession } from "@/components/session";
 import { useDb, sel } from "@/lib/mock/store";
 import { useActivity } from "@/lib/use-activity";
 import { DEMO_TODAY, compositeScore, relTime, validateSkills } from "@/lib/mock/logic";
+import { isFeedbackDue, isUpcoming } from "@/lib/hr-round";
 import { assessmentStats, filterApps, funnel, interviewStats, outcomes, rangeStart, weekly } from "@/lib/mock/analytics";
 
 const tip = { contentStyle: { background: "var(--color-card)", border: "1px solid var(--color-border)", borderRadius: "0.5rem", fontSize: "12px", boxShadow: "var(--shadow-card)" } };
@@ -50,6 +51,10 @@ export default function Dashboard() {
   const toSchedule = db.applications.filter((a) => a.stage === "Technical" && !db.interviews.some((i) => i.applicationId === a.id && i.status !== "Cancelled")).length;
   const pendingActions = toScreen + toInvite + toSchedule + ivs.pendingFeedback.length;
   const { items: activity, loading: activityLoading } = useActivity(5);
+  // "My" shortcuts: interviews the signed-in HR user hosts (technical and HR)
+  const mine = db.interviews.filter((i) => i.hostUserId === user.id);
+  const myUpcoming = mine.filter((i) => isUpcoming(i)).length;
+  const myFeedback = mine.filter((i) => isFeedbackDue(i)).length;
 
   const stats = [
     { label: "Total candidates", value: candIds.size, icon: Users, hint: `${apps.length} applications in range` },
@@ -99,6 +104,16 @@ export default function Dashboard() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2 shrink-0">
+          <Button size="sm" variant="outline" asChild>
+            <Link href="/hr/calendar?view=list&assigned=me&status=Scheduled">
+              <CalendarClock className="size-3.5" /> My upcoming interviews <span className="rounded bg-muted px-1.5 font-mono text-[11px]">{myUpcoming}</span>
+            </Link>
+          </Button>
+          <Button size="sm" variant={myFeedback ? "default" : "outline"} asChild>
+            <Link href="/hr/calendar?view=list&assigned=me&status=Feedback%20Pending">
+              <FileClock className="size-3.5" /> My pending feedback <span className={`rounded px-1.5 font-mono text-[11px] ${myFeedback ? "bg-primary-foreground/20" : "bg-muted"}`}>{myFeedback}</span>
+            </Link>
+          </Button>
           <Button size="sm" variant="outline" asChild>
             <Link href="/hr/screening">Resume screening</Link>
           </Button>

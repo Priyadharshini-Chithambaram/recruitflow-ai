@@ -100,6 +100,11 @@ function LoginInner() {
 
           <h2 className="text-2xl font-semibold tracking-tight text-foreground">Sign in</h2>
           <p className="mt-1.5 text-sm text-muted-foreground">Enter your staff credentials to access your portal.</p>
+          {params.get("activated") === "1" && (
+            <p role="status" className="mt-4 rounded-md border border-success/40 bg-success/10 px-3 py-2 text-sm text-success">
+              Your account is active. Sign in with your email and the password you just set.
+            </p>
+          )}
 
           <form onSubmit={handleSubmit(onSubmit)} noValidate className="mt-6 space-y-4" aria-label="Sign in">
             <div className="space-y-1.5">

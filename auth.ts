@@ -37,7 +37,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const fail = () => Promise.all([hit(ipKey, 600), hit(emailKey, 600)]);
 
         const user = await prisma.user.findUnique({ where: { email } });
-        if (!user || !user.active) {
+        // Inactive or not-yet-activated accounts (no password) get the same answer as unknown emails.
+        if (!user || !user.active || !user.passwordHash) {
           await bcrypt.compare(password, DUMMY_HASH);
           await fail();
           return null;

@@ -55,3 +55,28 @@ export const jobPatchSchema = jobObject.partial();
 export const jobStatusSchema = z.object({ status: z.enum(JOB_STATUSES) });
 
 export type JobInputDTO = z.infer<typeof jobInputSchema>;
+
+/* ------------------------------------------------------------------ */
+/* Job approval                                                         */
+/* ------------------------------------------------------------------ */
+export const APPROVAL_STATUSES = ["Not submitted", "Pending", "Approved", "Changes requested", "Rejected"] as const;
+export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
+
+/** Fields whose change on an approved job needs a new approval (the job goes back to draft). */
+export const APPROVAL_FIELDS = ["title", "department", "minExp", "maxExp", "summary", "responsibilities", "education", "skills", "optionalSkills"] as const;
+
+const note = (min: number, label: string) => z.string().trim().min(min, `${label} (at least ${min} characters).`).max(1000);
+
+export const jobApprovalSchema = z.discriminatedUnion("action", [
+  /** HR: send to one approver (again after changes/rejection, or to another approver while pending) */
+  z.object({ action: z.literal("submit"), approverUserId: z.string().trim().min(1, "Choose an approver."), note: z.string().trim().max(1000).default("") }).strict(),
+  /** HR: take the request back */
+  z.object({ action: z.literal("withdraw"), note: z.string().trim().max(1000).default("") }).strict(),
+  /** assigned approver */
+  z.object({ action: z.literal("approve"), note: z.string().trim().max(1000).default("") }).strict(),
+  z.object({ action: z.literal("request_changes"), note: note(10, "Describe the changes needed") }).strict(),
+  z.object({ action: z.literal("reject"), note: note(10, "Give the reason for rejecting") }).strict(),
+  /** admin: approve without the assigned approver */
+  z.object({ action: z.literal("override"), note: note(10, "Give the reason for the override") }).strict(),
+]);
+export type JobApprovalDTO = z.infer<typeof jobApprovalSchema>;

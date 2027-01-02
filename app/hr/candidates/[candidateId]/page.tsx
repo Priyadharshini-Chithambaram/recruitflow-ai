@@ -40,6 +40,8 @@ import { SkillPicker } from "@/components/skill-picker";
 import { ResumeDownloadButton, ResumeReplaceButton, ResumeViewButton } from "@/components/resume-download-button";
 import { CandidatePhoto } from "@/components/candidate-photo";
 import { CancelInterviewDialog, RescheduleDialog, ScheduleInterviewDialog } from "@/components/schedule-dialog";
+import { DecisionPanel, HrFeedbackView, HrInterviewStep } from "@/components/hr-interview";
+import { currentHrInterview } from "@/lib/hr-round";
 import { applicationActions, assessmentActions, candidateActions, sel, useDb, type InviteResult } from "@/lib/mock/store";
 import { MANUAL_TARGETS, MIN_REASON } from "@/lib/validation/candidate";
 import { REISSUE_LIMIT } from "@/lib/validation/portal";
@@ -331,26 +333,9 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
         </Button>
       );
     }
-    if (app.stage === "HR Round")
-      return box(
-        "border-info/30 bg-info/5",
-        app.hrEvaluation ? "HR interview recorded — record the final decision" : scheduledHr ? `HR interview on ${scheduledHr.date} ${scheduledHr.time}` : "Technical interview positive — schedule the HR interview",
-        app.hrEvaluation ? `Communication ${app.hrEvaluation.communication}/5 · Experience ${app.hrEvaluation.experience}/5 · Expected ${app.hrEvaluation.expectedCtc}` : "Record communication, experience, joining availability and compensation in the HR interview form.",
-        <>
-          {!scheduledHr && !app.hrEvaluation && (
-            <Button size="sm" variant="outline" onClick={() => setSchedule("HR")}>
-              <CalendarPlus className="size-4" /> Schedule HR interview
-            </Button>
-          )}
-          <Button size="sm" asChild>
-            <Link href={`/hr/decisions?app=${app.id}`}>
-              <Gavel className="size-4" /> {app.hrEvaluation ? "Record final decision" : "Open HR interview form"}
-            </Link>
-          </Button>
-        </>
-      );
+    if (app.stage === "HR Round") return <HrInterviewStep app={app} interviews={interviews} onSchedule={() => setSchedule("HR")} onReschedule={setResched} onCancel={setCancel} />;
     if (app.stage === "Offer")
-      return box("border-success/30 bg-success/5", "Selected — offer stage", offer ? `Offer ${offer.status.toLowerCase()} · ${offer.ctc}` : "No offer drafted yet.", <Button size="sm" asChild><Link href="/hr/offers">Manage offers</Link></Button>);
+      return box("border-success/30 bg-success/5", "Selected — offer stage", offer ? `Offer ${offer.status.toLowerCase()} · ${offer.ctc}` : "No offer drafted yet.", <Button size="sm" asChild><Link href="/hr/offers">Proceed to Offer &amp; Hired</Link></Button>);
     if (app.stage === "Hired") return box("border-success/30 bg-success/5", "Hired 🎉", `Joining ${offer?.joining ?? "TBD"}.`);
     return box("border-destructive/30 bg-destructive/5", "Rejected", app.rejectionReason ?? "No reason recorded.");
   };
@@ -866,7 +851,11 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
                                 {i.rescheduledFrom && ` · rescheduled from ${i.rescheduledFrom}`}
                                 {i.cancelReason && ` · ${i.cancelReason}`}
                               </p>
-                              {i.meetingLink && i.status === "Scheduled" && <p className="font-mono text-[11px] text-muted-foreground">{i.meetingLink} (mock)</p>}
+                              {i.meetingLink && i.status === "Scheduled" && (
+                                <a href={i.meetingLink} target="_blank" rel="noopener noreferrer" className="block font-mono text-[11px] text-primary hover:underline">
+                                  {i.meetingLink}
+                                </a>
+                              )}
                             </div>
                             <div className="flex items-center gap-2">
                               <StatusBadge value={i.status} />
@@ -917,43 +906,18 @@ export default function CandidateProfilePage({ params }: { params: Promise<{ can
             {/* ------------------------------ HR & decision ------------------------------ */}
             <TabsContent value="decision">
               <div className="grid gap-6 lg:grid-cols-2">
-                <Panel title="HR interview evaluation">
+                <Panel title="HR interview feedback">
                   {app.hrEvaluation ? (
-                    <dl className="grid grid-cols-2 gap-3 text-sm">
-                      {[
-                        ["Communication", `${app.hrEvaluation.communication}/5`],
-                        ["Experience", `${app.hrEvaluation.experience}/5`],
-                        ["Joining availability", app.hrEvaluation.joiningAvailability],
-                        ["Notice period", app.hrEvaluation.noticePeriod],
-                        ["Current CTC", app.hrEvaluation.currentCtc],
-                        ["Expected CTC", app.hrEvaluation.expectedCtc],
-                      ].map(([k, v]) => (
-                        <div key={k}>
-                          <dt className="text-xs text-muted-foreground">{k}</dt>
-                          <dd className="font-medium">{v}</dd>
-                        </div>
-                      ))}
-                      <div className="col-span-2">
-                        <dt className="text-xs text-muted-foreground">Notes</dt>
-                        <dd>{app.hrEvaluation.notes}</dd>
-                      </div>
-                    </dl>
+                    <HrFeedbackView evaluation={app.hrEvaluation} />
                   ) : (
-                    <EmptyState text={app.stage === "HR Round" ? "Not recorded yet." : "Available in the HR Round."} action={app.stage === "HR Round" ? <Button size="sm" asChild><Link href={`/hr/decisions?app=${app.id}`}>Open HR interview form</Link></Button> : undefined} />
+                    <EmptyState
+                      text={app.stage !== "HR Round" ? "Available in the HR Round." : scheduledHr ? `Submitted by ${scheduledHr.interviewer} after the interview on ${scheduledHr.date} ${scheduledHr.time}.` : "Schedule the HR interview first."}
+                      action={app.stage === "HR Round" ? (scheduledHr ? <Button size="sm" variant="outline" asChild><Link href={`/hr/interviews/${scheduledHr.id}`}>Open HR interview</Link></Button> : <Button size="sm" onClick={() => setSchedule("HR")}>Schedule HR interview</Button>) : undefined}
+                    />
                   )}
                 </Panel>
                 <Panel title="Final decision">
-                  {app.decision ? (
-                    <div className="space-y-2 text-sm">
-                      <StatusBadge value={app.decision.outcome} />
-                      <p>{app.decision.notes || "No notes."}</p>
-                      <p className="text-xs text-muted-foreground">
-                        by {app.decision.by} · {app.decision.at}
-                      </p>
-                    </div>
-                  ) : (
-                    <EmptyState text="No final decision yet." />
-                  )}
+                  {app.decision || app.stage === "HR Round" ? <DecisionPanel app={app} hrInterview={currentHrInterview(app, hrIv)} candidateName={c.name} /> : <EmptyState text="No final decision yet." />}
                 </Panel>
               </div>
             </TabsContent>

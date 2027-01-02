@@ -4,15 +4,17 @@ import Link from "next/link";
 import { CalendarCheck, Clock, FileText, Star, Video } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState, Initials, PageHeader, Panel, StatCard, StatusBadge } from "@/components/ui-kit";
+import { JobApprovalsInbox } from "@/components/job-approval";
 import { useSession } from "@/components/session";
 import { sel, useDb } from "@/lib/mock/store";
+import { conducts } from "@/lib/hr-round";
 import { DEMO_TODAY, addDaysISO } from "@/lib/mock/logic";
 
 export default function InterviewerDashboard() {
   const db = useDb();
   const user = useSession();
   const me = user.interviewerId ?? "";
-  const mine = db.interviews.filter((i) => i.interviewerId === me).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const mine = db.interviews.filter((i) => conducts(i, user)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   const upcoming = mine.filter((i) => i.status === "Scheduled" && i.date >= DEMO_TODAY);
   const pending = mine.filter((i) => i.status === "Scheduled" && i.date <= DEMO_TODAY);
   const fbs = db.feedbacks.filter((f) => f.interviewerId === me);
@@ -45,6 +47,9 @@ export default function InterviewerDashboard() {
           <StatCard key={s.label} label={s.label} value={s.value} icon={s.icon} />
         ))}
       </div>
+      {/* shown only to approvers (permission on, or requests assigned) */}
+      <JobApprovalsInbox className="mt-6" />
+
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <Panel title="Needs your feedback">
           {pending.length ? (

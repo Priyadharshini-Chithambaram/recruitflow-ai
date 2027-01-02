@@ -109,9 +109,8 @@ export const SYNC_EDGES: { from: Stage; to: Stage; roles: ("hr" | "interviewer")
   { from: "Assessment", to: "Technical", roles: ["hr"] },
   { from: "Assessment", to: "Rejected", roles: ["hr"] },
   { from: "Technical", to: "HR Round", roles: ["hr", "interviewer"] },
-  { from: "Technical", to: "Offer", roles: ["hr"] },
   { from: "Technical", to: "Rejected", roles: ["hr"] },
-  { from: "HR Round", to: "Offer", roles: ["hr"] },
+  // HR Round → Offer only through the final decision (POST /api/applications/:id/decision)
   { from: "HR Round", to: "Rejected", roles: ["hr"] },
   { from: "Offer", to: "Hired", roles: ["hr"] },
   { from: "Offer", to: "Rejected", roles: ["hr"] },

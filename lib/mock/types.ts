@@ -28,6 +28,8 @@ export interface User {
   title: string;
   role: Role;
   interviewerId?: string;
+  /** admin accounts use the HR portal with extra rights (e.g. any final decision) */
+  isAdmin?: boolean;
 }
 
 export interface StageCfg {
@@ -61,7 +63,17 @@ export interface Job {
   /** custom question count per category (Coding = number of coding challenges) */
   assessmentCounts?: Partial<Record<AssessmentCategory, number>>;
   workflow: StageCfg[];
+  /** a job goes Active only when Approved */
+  approvalStatus: JobApprovalStatus;
+  approverUserId?: string | null;
+  approverName?: string | null;
+  approvalRequestedBy?: string | null;
+  approvalRequestedAt?: string | null;
+  approvalDecidedAt?: string | null;
+  approvalNote?: string;
+  createdById?: string | null;
 }
+export type JobApprovalStatus = "Not submitted" | "Pending" | "Approved" | "Changes requested" | "Rejected";
 
 export interface WorkItem {
   company: string;
@@ -158,6 +170,8 @@ export interface StageEvent {
 
 export interface HrEvaluation {
   interviewId?: string;
+  /** staff user who submitted it (older records only carry `by`) */
+  byUserId?: string;
   communication: number;
   experience: number;
   joiningAvailability: string;
@@ -170,10 +184,14 @@ export interface HrEvaluation {
 }
 
 export interface FinalDecision {
-  outcome: "Selected" | "Rejected";
+  /** On Hold keeps the candidate in the HR Round for a later decision */
+  outcome: "Selected" | "Rejected" | "On Hold";
   notes: string;
   at: string;
   by: string;
+  byUserId?: string;
+  /** earlier decisions on this application (e.g. On Hold before Selected), oldest first */
+  history?: { outcome: FinalDecision["outcome"]; notes: string; at: string; by: string }[];
 }
 
 export interface Application {
@@ -333,7 +351,19 @@ export interface Interviewer {
   availability: string[];
   maxPerWeek: number;
   bio: string;
+  /** may approve job postings of their department */
+  canApproveJobs?: boolean;
+  /* Server-provided account details (HR views). */
+  phone?: string;
+  accountStatus?: InterviewerAccountStatus;
+  activatedAt?: string | null;
+  lastLoginAt?: string | null;
+  /** Latest activation link (never the token itself). */
+  invite?: { sentAt: string; expiresAt: string; expired: boolean; delivery: "Not sent" | "Sent" | "Failed"; deliveryError?: string | null } | null;
+  counts?: { scheduled: number; completed: number; pendingFeedback: number; total: number };
 }
+
+export type InterviewerAccountStatus = "Pending activation" | "Active" | "Inactive";
 
 export interface Interview {
   id: string;
@@ -356,6 +386,23 @@ export interface Interview {
   rescheduledFrom?: string;
   cancelReason?: string;
   createdAt: string;
+  /* Server-provided scheduling details. */
+  /** ISO instants (UTC); date/time above are the wall clock in `timezone`. */
+  startsAt?: string;
+  endsAt?: string;
+  timezone?: string;
+  /** How the link was produced: a provider API ("google" | "zoom" | "teams"), pasted by HR ("manual"), or none (onsite). */
+  meetingSource?: "none" | "manual" | "google" | "zoom" | "teams";
+  meetingStatus?: "none" | "created" | "updated" | "cancelled" | "cancel_failed";
+  /** HR interviews: the staff user hosting it (interviewerId is then `hr:<userId>`). */
+  hostUserId?: string | null;
+  /** HR interviews: the HR user who owns the final decision (scheduler by default). */
+  responsibleUserId?: string | null;
+  responsibleName?: string;
+  /** who booked it */
+  scheduledBy?: string;
+  /** optional notes for the interviewer (internal) */
+  notes?: string;
 }
 
 export interface Feedback {

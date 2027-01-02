@@ -28,7 +28,7 @@ export default function AvailabilityPage() {
     <>
       <PageHeader
         title="My availability"
-        description={`${on.size} weekly slots open for booking · HR uses these slots when scheduling and recommending interviewers`}
+        description={on.size ? `${on.size} weekly one-hour slots (IST). HR can only book you inside these slots.` : "No slots published: HR can book you at any time Mon–Fri 09:00–18:00 IST. Publish slots to limit when you can be booked."}
         actions={
           <>
             <Button variant="outline" disabled={!dirty} onClick={() => setOn(new Set(saved))}>
@@ -37,7 +37,16 @@ export default function AvailabilityPage() {
             <Button variant="outline" disabled={!on.size} onClick={() => setOn(new Set())}>
               Clear
             </Button>
-            <Button disabled={!dirty} onClick={() => (interviewerActions.setAvailability(me, [...on]), toast.success("Availability saved"))}>Save</Button>
+            <Button
+              disabled={!dirty}
+              onClick={async () => {
+                const r = await interviewerActions.setAvailability(me, [...on].sort());
+                if (r.ok) toast.success(on.size ? "Availability saved" : "Availability cleared: HR can book any working hour (Mon–Fri 09:00–18:00 IST)");
+                else toast.error(r.error);
+              }}
+            >
+              Save
+            </Button>
           </>
         }
       />

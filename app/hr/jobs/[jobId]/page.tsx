@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ConfirmDialog, EmptyState, Initials, MatchScore, Panel, StatusBadge } from "@/components/ui-kit";
 import { AssessmentFormDialog } from "@/components/assessment-form";
+import { approvalLabel, JobApprovalPanel } from "@/components/job-approval";
 import { jobActions, sel, useDb } from "@/lib/mock/store";
 import { pipelineStages } from "@/lib/mock/logic";
 
@@ -49,6 +50,7 @@ export default function JobDetailPage({ params }: { params: Promise<{ jobId: str
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl font-semibold tracking-tight">{job.title}</h1>
             <StatusBadge value={job.status} />
+            {job.approvalStatus !== "Approved" && <StatusBadge value={approvalLabel(job.approvalStatus)} />}
             <span className="font-mono text-xs text-muted-foreground">{job.id}</span>
           </div>
           <p className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
@@ -76,11 +78,11 @@ export default function JobDetailPage({ params }: { params: Promise<{ jobId: str
             <Button variant="outline" onClick={() => jobActions.setStatus(job.id, "Closed").then(() => toast("Job deactivated"), (e) => toast.error(errorMessage(e)))}>
               <PowerOff className="size-4" /> Deactivate
             </Button>
-          ) : (
+          ) : job.approvalStatus === "Approved" ? (
             <Button variant="outline" onClick={() => jobActions.setStatus(job.id, "Active").then(() => toast.success("Job activated"), (e) => toast.error(errorMessage(e)))}>
               <Power className="size-4" /> Activate
             </Button>
-          )}
+          ) : null}
           <Button variant="outline" onClick={() => setDelOpen(true)} aria-label="Delete job">
             <Trash2 className="size-4 text-destructive" />
           </Button>
@@ -91,7 +93,7 @@ export default function JobDetailPage({ params }: { params: Promise<{ jobId: str
               </Link>
             </Button>
           ) : (
-            <Button disabled title="Activate the job to add candidates">
+            <Button disabled title={job.approvalStatus === "Approved" ? "Activate the job to add candidates" : "The job must be approved and active to add candidates"}>
               <UserPlus className="size-4" /> Add candidate
             </Button>
           )}
@@ -107,6 +109,7 @@ export default function JobDetailPage({ params }: { params: Promise<{ jobId: str
         </TabsList>
 
         <TabsContent value="overview" className="space-y-6">
+          <JobApprovalPanel job={job} />
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {[
               ["Applicants", apps.length],

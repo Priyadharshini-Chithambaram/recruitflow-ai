@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { conducts } from "@/lib/hr-round";
 import { toast } from "sonner";
 import {
   Activity,
@@ -82,7 +83,6 @@ const nav: Record<Role, Group[]> = {
     },
     {
       title: "Interviews",
-      hidden: DEMO_HIDE_POST_ASSESSMENT,
       items: [
         { label: "Interview Calendar", slug: "calendar", icon: Calendar },
         { label: "Interviewers", slug: "interviewers", icon: UserCheck },
@@ -223,7 +223,7 @@ function GlobalSearch({ role, user }: { role: Role; user: UserT }) {
     if (s.length < 2) return [];
     if (role === "interviewer") {
       return db.interviews
-        .filter((i) => i.interviewerId === user.interviewerId)
+        .filter((i) => conducts(i, user))
         .filter((i) => (db.candidates.find((c) => c.id === i.candidateId)?.name ?? "").toLowerCase().includes(s) || i.round.toLowerCase().includes(s))
         .slice(0, 8)
         .map((i) => ({ href: `/interviewer/interviews/${i.id}`, label: db.candidates.find((c) => c.id === i.candidateId)?.name ?? "", hint: `${i.round} · ${i.date}` }));
@@ -312,6 +312,7 @@ export function AppShell({ role, children }: { role: Role; children: ReactNode }
       title: u.title ?? "",
       role: (u.role === "interviewer" ? "interviewer" : "hr") as Role,
       interviewerId: u.interviewerId,
+      isAdmin: u.role === "admin",
     };
   }, [authSession]);
   const roleOk = !!user && (user.role === role || authSession?.user.role === "admin");

@@ -87,6 +87,8 @@ export async function syncWorkflow(user: SessionUser, id: string, ev: WorkflowSy
       if (ev.patch.status && !["On Hold", "In Progress"].includes(ev.patch.status) && !to) throw new ApiError(403, "Forbidden");
     }
     if (ev.patch.status === "Selected" && !["Offer", "Hired"].includes(to ?? app.stage)) throw new ApiError(409, "Invalid status for this stage.");
+    // HR feedback and the final decision have their own endpoints with permission checks.
+    if (ev.patch.hrEvaluation !== undefined || ev.patch.decision !== undefined) throw new ApiError(409, "HR feedback and final decisions are saved through the HR interview workflow. Reload the page.");
 
     const data: Prisma.ApplicationUpdateInput = {
       ...(to && { stage: to }),

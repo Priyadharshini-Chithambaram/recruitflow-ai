@@ -3,18 +3,19 @@
 import Link from "next/link";
 import { Building2, ChevronRight, Video } from "lucide-react";
 import { EmptyState, Initials, PageHeader, StatusBadge } from "@/components/ui-kit";
-import { useInterviewerId } from "@/components/session";
+import { useSession } from "@/components/session";
+import { conducts } from "@/lib/hr-round";
 import { sel, useDb } from "@/lib/mock/store";
 import type { Interview } from "@/lib/mock/types";
 
 export { DEMO_TODAY } from "@/lib/mock/logic";
 
-/** Interviews of the signed-in interviewer only (scoped by interviewerId). */
+/** Interviews the signed-in interviewer conducts (technical, and HR interviews they host). */
 export function InterviewList({ title, description, filter }: { title: string; description: string; filter: (i: Interview) => boolean }) {
   const db = useDb();
-  const me = useInterviewerId();
+  const user = useSession();
   const rows = db.interviews
-    .filter((i) => i.interviewerId === me)
+    .filter((i) => conducts(i, user))
     .filter(filter)
     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   return (
